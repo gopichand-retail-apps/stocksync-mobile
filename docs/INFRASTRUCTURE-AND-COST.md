@@ -1,0 +1,17 @@
+# StockFlow infrastructure and cost
+
+**Reviewed November 24, 2026** · Incremental budget **$0**. Local development uses existing hardware, disk and toolchains. No provider allocation was made.
+
+| Resource | Proposed use | Limits, billing and fallback |
+| --- | --- | --- |
+| Existing Windows host and Android SDK | Local Node/npm, Gradle, emulator and native APK builds | No incremental service budget. Use local cache or public package registry only for dependencies. Missing Mac/device gates stay pending. [Expo local builds](https://docs.expo.dev/develop/development-builds/introduction/) |
+| Expo SDK and SQLite | On-device UI, scanner and private documents | No account or cloud-build requirement in this design. Confirm installed package versions and notices before packaging. SQLite engine public-domain notice and Expo license tracked separately. [Expo license](https://github.com/expo/expo/blob/main/LICENSE) · [SQLite copyright](https://sqlite.org/copyright.html) |
+| StockSync PGlite | Isolated single-host writer if approved | Fresh owned directory, single process, test memory mode plus disposable disk for restart scenarios. Local protected backup subject to owner policy. Measure CPU/disk before discussing any change. [PGlite](https://pglite.dev/docs/) |
+| Azure, Oracle, Vercel, Supabase, Neon, Gemini, Expo cloud build, paid scanner and monitoring | Disabled in proposed scope | Allocated capacity zero. Eligibility, current account quotas, shared consumption, overage controls and billing were not verified. Local operation or explicit feature unavailability is the fallback |
+| Apple/Google distribution | Deferred owner decision | Review distribution channel, signing access, eligibility and any fee before activation. No account enrollment or publishing in Stage A. [Apple developer account](https://developer.apple.com/help/account/basics/about-your-developer-account) · [Android distribution guidance](https://developer.android.com/developer-verification/guides/limited-distribution) |
+
+After approval, use workspace Node 24.15.0, npm 11.12.1 and the existing Android SDK. Pin the chosen SDK, Gradle and JDK once the native compatibility check runs. Proposed Metro port is 5762 and proposed isolated API port is 5761. Both use loopback and must be probed again before binding. Use only authorized development ADB reverse mappings for the named emulator. Keep app storage, build profiles and device data separate from other retail apps. Never use an original StockSync data directory for a mobile test.
+
+At code setup, proposed local commands are `npm.cmd ci` from a reviewed lockfile and `npx.cmd --no-install expo install --check` from the app folder. Start Metro with `npx.cmd --no-install expo start --dev-client --localhost --port 5762` after installing the local development client. Run an approved StockSync instance with a distinct local environment and persistence path, after checking process identity, effective DB path, listener and readiness. Use a fresh disposable DB directory for restart verification. No API start is needed for the local-only slice. [Expo CLI](https://docs.expo.dev/more/expo-cli/)
+
+Before any remote activation, record provider/billing owner, allowed commercial use, quota by service dimension, existing consumption, reserved headroom, enforceable no-overage behavior and migration trigger. Unknown capacity means zero. If later approved, enforce server-side admission and stop dispatch before quota exhaustion. Preserve local pending work. Billing alerts alone do not enforce a hard limit.

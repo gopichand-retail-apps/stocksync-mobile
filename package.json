@@ -1,0 +1,60 @@
+{
+  "name": "stockflow-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "packageManager": "npm@11.12.1",
+  "scripts": {
+    "start": "expo start --dev-client --localhost --port 5762",
+    "prebuild:android": "expo prebuild --platform android --no-install",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint index.ts src tests tools",
+    "format:check": "biome format index.ts src tests tools public",
+    "check:content": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/check-content.ts",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.test.ts",
+    "test:ui": "jest --runInBand",
+    "coverage": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --experimental-test-coverage --test-coverage-include=src/data/repository.ts --test-coverage-include=src/domain/*.ts --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=95 tests/*.test.ts"
+  },
+  "dependencies": {
+    "@react-navigation/native": "7.5.2",
+    "@react-navigation/native-stack": "7.21.1",
+    "expo": "58.0.26",
+    "expo-camera": "58.0.14",
+    "expo-dev-client": "58.0.21",
+    "expo-splash-screen": "58.0.14",
+    "expo-sqlite": "58.0.18",
+    "expo-system-ui": "58.0.7",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-screens": "4.30.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@testing-library/react-native": "14.1.0",
+    "@types/jest": "29.5.14",
+    "@types/node": "24.13.2",
+    "@types/react": "19.3.0",
+    "jest": "29.7.0",
+    "jest-expo": "58.0.15",
+    "jsonc-parser": "3.3.1",
+    "typescript": "6.0.3"
+  },
+  "jest": {
+    "preset": "jest-expo",
+    "testMatch": [
+      "<rootDir>/tests/*.ui.tsx"
+    ],
+    "modulePathIgnorePatterns": [
+      "<rootDir>/.local/",
+      "<rootDir>/android/",
+      "<rootDir>/ios/"
+    ],
+    "transformIgnorePatterns": [
+      "node_modules/(?!((jest-)?react-native|@react-native(-community)?|expo(nent)?|@expo(nent)?/.*|expo-.*|@react-navigation/.*|react-native-svg|@testing-library/react-native)/)"
+    ]
+  }
+}
