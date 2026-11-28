@@ -1,5 +1,7 @@
 # StockFlow Mobile
 
+For production implementation, read the [current work orders and release instructions](AGENTS.override.md) together with the existing app specification and universal standard.
+
 **StockSync mobile — barcode lookup and blind stock counts for store and warehouse staff on Android and iOS.**
 
 | Pairs with | Repository |
@@ -36,10 +38,11 @@ The bundled, debug-signed preview targets Android 7+ on ARM64 and x86-64 and run
 3. Look up an item from **Scan & look up**. You can use the camera after granting permission, or type the code.
 4. Open **Work**, create a count, choose the items and save an observation. A saved zero counts as an observation. A blank row remains uncounted.
 5. Close and reopen the app. **Work → Resume count** restores the active item and saved observations. **Review draft** shows the complete draft.
+6. In **Review draft**, use **Archive draft** to free one of the 100 active slots. Open **Work → Archived drafts** to read or restore it. **Discard draft** requires confirmation and leaves a read-only record under **Discarded drafts**.
 
 ## Develop and verify
 
-Use Node 24.15.0, npm 11.12.1 and the platform's native toolchain. Run `npm.cmd ci` from this directory, then use a local Expo development build with Metro on port 5762. Check that port with the workspace probe first. [Android and iOS commands](docs/RELEASE-EVIDENCE.md)
+Use Node 24.15.0, npm 11.12.1 and the platform's native toolchain. Run `npm.cmd ci` from this directory, then use a local Expo development build with Metro on port 5764. OrderFlow uses port 5762. Check StockFlow's port with the workspace probe first. [Android and iOS commands](docs/RELEASE-EVIDENCE.md)
 
 ### Run on an Android emulator (Expo development client)
 
@@ -48,17 +51,18 @@ With the preview variables (`STOCKFLOW_OFFLINE_PREVIEW`, `STOCKFLOW_BUNDLED_DEBU
 ```powershell
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:EXPO_NO_TELEMETRY = '1'
+node ../../scripts/check-ports.mjs 5764
 npm.cmd ci
 npm.cmd run prebuild:android
 Push-Location android
 .\gradlew.bat -I "$((Resolve-Path '..\tools\windows-cmake.init.gradle').Path)" '-PreactNativeArchitectures=x86_64' :app:assembleDebug
 Pop-Location
 adb -s <emulator-serial> install -r android/app/build/outputs/apk/debug/app-debug.apk
-adb -s <emulator-serial> reverse tcp:5762 tcp:5762
+adb -s <emulator-serial> reverse tcp:5764 tcp:5764
 npm.cmd start
 ```
 
-Open StockFlow on the emulator; the development client connects to Metro on `127.0.0.1:5762`.
+Open StockFlow on the emulator and connect the development client to Metro on `127.0.0.1:5764`.
 
 ### Checks
 

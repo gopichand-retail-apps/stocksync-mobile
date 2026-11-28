@@ -11,8 +11,8 @@ import {
   validateName,
   validateObservation,
 } from '../domain/inventory.ts'
-import type { SerialDatabase } from './database.ts'
-import { initialSchema, SCHEMA_VERSION } from './schema.ts'
+import type { SerialDatabase, SqlConnection } from './database.ts'
+import { draftLifecycleMigration, initialSchema, SCHEMA_VERSION } from './schema.ts'
 
 export interface Workspace {
   name: string
@@ -30,6 +30,10 @@ export interface CountSummary {
   total: number
 }
 
+export type DraftStatus = 'active' | 'archived' | 'discarded'
+
+export const DRAFT_HISTORY_PAGE_SIZE = 50
+
 export interface CountLine {
   position: number
   sku: string
@@ -42,6 +46,7 @@ export interface Assignment {
   id: number
   revision: number
   cursor: number
+  status: DraftStatus
   lines: CountLine[]
 }
 
@@ -63,6 +68,14 @@ const products = `
 
 const nameKey = (value: string) => value.trim().normalize('NFC').toLowerCase()
 
+async function enforceActiveDraftLimit(db: SqlConnection) {
+  const full = await db.getFirstAsync(
+    "SELECT 1 FROM assignment WHERE status = 'active' LIMIT 1 OFFSET ?",
+    MAX_DRAFTS,
+  )
+  if (full) throw new InventoryError('draftLimit')
+}
+
 export class StockFlowRepository {
   private readonly database: SerialDatabase
 
@@ -72,9 +85,11 @@ export class StockFlowRepository {
 
   initialize(): Promise<void> {
     return this.database.write(async (db) => {
-      const state = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version')
-      if (state?.user_version === 0) await db.execAsync(initialSchema)
-      else if (state?.user_version !== SCHEMA_VERSION) throw new Error('Unsupported local database schema')
+      const version = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version
+      if (version === SCHEMA_VERSION) return
+      if (version !== 0 && version !== 1) throw new Error('Unsupported local database schema')
+      if (version === 0) await db.execAsync(initialSchema)
+      await db.execAsync(draftLifecycleMigration)
     })
   }
 
@@ -148,12 +163,20 @@ export class StockFlowRepository {
     })
   }
 
-  listCounts(): Promise<CountSummary[]> {
+  listCounts(status: DraftStatus = 'active', before?: number): Promise<CountSummary[]> {
+    const cursor = before === undefined ? [] : [before]
     return this.database.read((db) =>
-      db.getAllAsync<CountSummary>(`
-      SELECT a.id, count(l.quantity) AS counted, count(*) AS total FROM assignment a
-      JOIN count_line l ON l.assignment_id = a.id GROUP BY a.id ORDER BY a.id DESC
-    `),
+      db.getAllAsync<CountSummary>(
+        `
+        SELECT a.id, count(l.quantity) AS counted, count(*) AS total FROM assignment a
+        JOIN count_line l ON l.assignment_id = a.id
+        WHERE a.status = ? ${cursor.length ? 'AND a.id < ?' : ''}
+        GROUP BY a.id ORDER BY a.id DESC LIMIT ?
+        `,
+        status,
+        ...cursor,
+        status === 'active' ? MAX_DRAFTS : DRAFT_HISTORY_PAGE_SIZE + 1,
+      ),
     )
   }
 
@@ -162,9 +185,8 @@ export class StockFlowRepository {
     if (ids.length === 0 || ids.length > MAX_CATALOG_ITEMS) throw new InventoryError('selectRequired')
     let assignmentId = 0
     await this.database.write(async (db) => {
-      const full = await db.getFirstAsync('SELECT 1 FROM assignment LIMIT 1 OFFSET ?', MAX_DRAFTS - 1)
-      if (full) throw new InventoryError('draftLimit')
       const result = await db.runAsync('INSERT INTO assignment DEFAULT VALUES')
+      await enforceActiveDraftLimit(db)
       assignmentId = result.lastInsertRowId
       for (const [position, productId] of ids.entries()) {
         await db.runAsync(
@@ -181,7 +203,7 @@ export class StockFlowRepository {
   async getAssignment(id: number): Promise<Assignment> {
     return this.database.read(async (db) => {
       const assignment = await db.getFirstAsync<Omit<Assignment, 'lines'>>(
-        'SELECT id, revision, cursor FROM assignment WHERE id = ?',
+        'SELECT id, revision, cursor, status FROM assignment WHERE id = ?',
         id,
       )
       if (!assignment) throw new InventoryError('stale')
@@ -205,6 +227,24 @@ export class StockFlowRepository {
     await this.updateCount(edit)
   }
 
+  changeDraftStatus(
+    { id, revision, status: previous }: Pick<Assignment, 'id' | 'revision' | 'status'>,
+    status: DraftStatus,
+  ): Promise<void> {
+    return this.database.write(async (db) => {
+      if (previous === 'discarded' || previous === status) throw new InventoryError('stale')
+      const result = await db.runAsync(
+        'UPDATE assignment SET status = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND status = ?',
+        status,
+        id,
+        revision,
+        previous,
+      )
+      if (result.changes !== 1) throw new InventoryError('stale')
+      if (status === 'active') await enforceActiveDraftLimit(db)
+    })
+  }
+
   private async updateCount(
     { id, revision, position }: CountEdit,
     observation?: { quantity: number; note: string },
@@ -212,7 +252,8 @@ export class StockFlowRepository {
     await this.database.write(async (db) => {
       const result = await db.runAsync(
         `
-        UPDATE assignment SET cursor = ?, revision = revision + 1 WHERE id = ? AND revision = ?
+        UPDATE assignment SET cursor = ?, revision = revision + 1
+        WHERE id = ? AND revision = ? AND status = 'active'
         AND EXISTS (SELECT 1 FROM count_line WHERE assignment_id = ? AND position = ?)
       `,
         position,

@@ -104,7 +104,7 @@ def catalog(device):
     device.find("Scan & look up")
 
 
-def lookup(device):
+def lookup(device, ambiguous=False):
     device.tap("Use camera")
     device.tap("Use camera")
     device.tap("Don’t allow", "Don't allow", "Deny")
@@ -119,6 +119,12 @@ def lookup(device):
     device.call("shell", "input", "text", "001204100007")
     device.key(4)
     device.tap("Look up")
+    if ambiguous:
+        device.find("Choose an item", scroll=True)
+        device.find("Test Bolt · BOLT-01", scroll=True)
+        device.find("Test Nut · NUT-01", scroll=True)
+        assert all(node.get("text") != "Item found" for node in device.hierarchy())
+        device.tap("Test Bolt · BOLT-01", scroll=True)
     device.find("Item found", scroll=True)
     device.find("Barcode 001204100007")
     device.screenshot("barcode-lookup")
@@ -170,6 +176,105 @@ def save_and_reopen_count(device):
     device.screenshot("recovered-count")
 
 
+def restart(device):
+    device.call("shell", "am", "force-stop", PACKAGE)
+    device.launch()
+    device.find("Scan & look up")
+
+
+def create_count(device):
+    device.tap("New count", scroll=True)
+    device.tap("Test Bolt · BOLT-01")
+    device.tap("Start count")
+
+
+def lifecycle_upgrade(device, baseline, candidate, fixture):
+    # Only the dedicated disposable StockFlow preview emulator reaches this path.
+    device.call("install", "-r", str(baseline))
+    device.call("shell", "pm", "clear", PACKAGE)
+    device.call("push", str(fixture), "/data/local/tmp/stockflow-v1.sqlite")
+    device.call("shell", "run-as", PACKAGE, "mkdir", "-p", "files/SQLite")
+    device.call(
+        "shell", "run-as", PACKAGE, "cp", "/data/local/tmp/stockflow-v1.sqlite", "files/SQLite/stockflow.sqlite"
+    )
+    device.call("shell", "rm", "/data/local/tmp/stockflow-v1.sqlite")
+    device.launch()
+    device.find("Scan & look up")
+    device.tap("Work")
+    device.find("Count 100", scroll=True)
+    create_count(device)
+    device.find("This workspace has reached its count draft limit.")
+    print("The v1 APK rejected draft 101 at 100 saved drafts", flush=True)
+
+    device.call("shell", "am", "force-stop", PACKAGE)
+    device.call("install", "-r", str(candidate))
+    device.launch()
+    device.find("Scan & look up")
+    lookup(device, ambiguous=True)
+    print("Camera denial and manual exact, stripped-zero and ambiguous lookup passed", flush=True)
+
+    device.tap("Work", scroll=True)
+    limit = "All 100 active count slots are in use. Archive a draft to free a slot."
+    device.find(limit, scroll=True)
+    device.find("Count 100", scroll=True)
+    device.tap("Review draft", scroll=True)
+    device.tap("Archive draft", scroll=True)
+    device.find("This draft is archived. Restore it to resume counting from the saved item.")
+    device.tap("Back to work", scroll=True)
+    create_count(device)
+    device.find("Test Bolt", scroll=True)
+    device.field("Observed quantity (each)", "4")
+    device.key(4)
+    device.tap("Save observation", scroll=True)
+    device.find("Observation saved on this device.", scroll=True)
+
+    restart(device)
+    device.tap("Work")
+    device.find("Count 101", scroll=True)
+    device.find("1 of 1 counted", scroll=True)
+    device.tap("Archived drafts", scroll=True)
+    device.find("Count 100", scroll=True)
+    device.tap("View draft", scroll=True)
+    device.find("0 each", scroll=True)
+    device.find("Empty shelf", scroll=True)
+    device.find("Uncounted", scroll=True)
+    device.screenshot("archived-v1-draft")
+    device.tap("Restore draft", scroll=True)
+    device.find(limit, scroll=True)
+    print("Archive/extend/restart preserved legacy zero, note, untouched line and new draft", flush=True)
+
+    verify_discard_and_restore(device)
+
+
+def verify_discard_and_restore(device):
+    device.tap("Back to work", scroll=True)
+    device.tap("Active drafts", scroll=True)
+    device.find("Count 101", scroll=True)
+    device.tap("Review draft", scroll=True)
+    device.find("4 each", scroll=True)
+    device.tap("Discard draft", scroll=True)
+    device.tap("CANCEL", "Cancel")
+    device.find("4 each", scroll=True)
+    device.tap("Discard draft", scroll=True)
+    device.tap("DISCARD DRAFT")
+    device.find("This draft was discarded. Its saved observations are read-only.")
+    device.tap("Back to work", scroll=True)
+    device.tap("Archived drafts", scroll=True)
+    device.tap("View draft", scroll=True)
+    device.tap("Restore draft", scroll=True)
+    device.find("Test Nut", scroll=True)
+    device.find("Uncounted", scroll=True)
+    print("Discard confirmation and restore to the saved cursor passed", flush=True)
+
+    restart(device)
+    device.tap("Work")
+    device.tap("Discarded drafts", scroll=True)
+    device.find("Count 101", scroll=True)
+    device.tap("View draft", scroll=True)
+    device.find("4 each", scroll=True)
+    print("Discarded draft remained readable after restart", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial")
@@ -177,10 +282,19 @@ def main():
     parser.add_argument("--evidence", type=Path, default=Path(".local/witness"))
     parser.add_argument("--camera-fixture", action="store_true")
     parser.add_argument("--reset-test-app", action="store_true")
+    parser.add_argument("--lifecycle-upgrade", type=Path, nargs=3, metavar=("V1_APK", "V2_APK", "V1_DB"))
     args = parser.parse_args()
     device = Emulator(args.serial, args.evidence, args.adb_port)
     device.call("shell", "cmd", "connectivity", "airplane-mode", "enable")
     device.call("shell", "svc", "wifi", "disable")
+    if args.lifecycle_upgrade:
+        if not args.reset_test_app:
+            parser.error("--lifecycle-upgrade requires --reset-test-app on the dedicated emulator")
+        lifecycle_upgrade(device, *args.lifecycle_upgrade)
+        if args.camera_fixture:
+            camera_lookup(device)
+            print("Camera lookup using emulator image passed", flush=True)
+        return
     if args.reset_test_app:
         device.call("shell", "pm", "clear", PACKAGE)
     device.launch()

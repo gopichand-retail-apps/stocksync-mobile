@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { SerialDatabase, type SqlConnection, type SqlValue } from '../src/data/database.ts'
 import { StockFlowRepository } from '../src/data/repository.ts'
+import { seedV1DraftCap } from './fixtures/v1-draft-cap.ts'
 
 const first = { name: 'Test Bolt', sku: 'BOLT-01', barcode: '001204100007', format: 'upc_a' } as const
 const second = { name: 'Test Nut', sku: 'NUT-01', barcode: '00000023', format: 'ean8' } as const
@@ -126,6 +127,116 @@ test('count draft survives closing and reopening a real SQLite file with zero, n
     ],
   )
   assert.deepEqual(await opened.repo.listCounts(), [{ id: countId, counted: 1, total: 2 }])
+})
+
+test('upgrades a full v1 draft store and preserves archived, discarded and new drafts after restart', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stockflow-upgrade-'))
+  const path = join(folder, 'v1.sqlite')
+  let opened = openDatabase(path)
+  t.after(() => {
+    opened.native.close()
+    unlinkSync(path)
+    rmdirSync(folder)
+  })
+  seedV1DraftCap(opened.native)
+  const assignments = opened.native.prepare(
+    'SELECT id, revision, cursor, created_at FROM assignment ORDER BY id',
+  )
+  const lines = opened.native.prepare('SELECT * FROM count_line ORDER BY assignment_id, position')
+  const legacyAssignments = assignments.all()
+  const legacyLines = lines.all()
+  assert.equal(legacyAssignments.length, 100)
+  assert.equal(legacyLines.length, 200)
+  assert.equal(opened.native.prepare('PRAGMA user_version').get()?.user_version, 1)
+
+  const { repo } = opened
+  await repo.initialize()
+  assert.equal(opened.native.prepare('PRAGMA user_version').get()?.user_version, 2)
+  assert.deepEqual(assignments.all(), legacyAssignments)
+  assert.deepEqual(lines.all(), legacyLines)
+  assert.equal((await repo.listCounts()).length, 100)
+  await assert.rejects(repo.createAssignment([1, 2]), /draftLimit/)
+  const draft = await repo.getAssignment(100)
+  assert.equal(draft.status, 'active')
+  await repo.changeDraftStatus(draft, 'archived')
+  await assert.rejects(repo.changeDraftStatus(draft, 'discarded'), /stale/)
+  const archived = await repo.getAssignment(100)
+  assert.deepEqual(archived, { ...draft, status: 'archived', revision: 4 })
+  await assert.rejects(repo.saveCursor({ ...archived, position: 0 }), /stale/)
+  assert.deepEqual(await repo.listCounts('archived'), [{ id: 100, counted: 1, total: 2 }])
+  const id = await repo.createAssignment([1, 2])
+  assert.equal(id, 101)
+  await assert.rejects(repo.changeDraftStatus(archived, 'active'), /draftLimit/)
+  assert.deepEqual(await repo.getAssignment(100), archived)
+
+  await repo.changeDraftStatus(await repo.getAssignment(99), 'discarded')
+  await repo.changeDraftStatus(archived, 'active')
+  const restored = await repo.getAssignment(100)
+  assert.deepEqual(restored, { ...draft, revision: 5 })
+  await assert.rejects(repo.changeDraftStatus(restored, 'active'), /stale/)
+  await repo.changeDraftStatus(restored, 'archived')
+  await repo.saveObservation({ id, revision: 1, position: 0, quantity: 4, note: 'New count' })
+  opened.native.close()
+
+  opened = openDatabase(path)
+  await opened.repo.initialize()
+  assert.equal((await opened.repo.listCounts()).length, 99)
+  assert.deepEqual((await opened.repo.listCounts())[0], { id: 101, counted: 1, total: 2 })
+  assert.deepEqual(await opened.repo.getAssignment(100), { ...draft, status: 'archived', revision: 6 })
+  assert.deepEqual(await opened.repo.listCounts('discarded'), [{ id: 99, counted: 1, total: 2 }])
+  const discarded = await opened.repo.getAssignment(99)
+  assert.equal(discarded.status, 'discarded')
+  await assert.rejects(opened.repo.changeDraftStatus(discarded, 'active'), /stale/)
+  assert.deepEqual(
+    (await opened.repo.getAssignment(id)).lines.map(({ quantity, note }) => ({ quantity, note })),
+    [
+      { quantity: 4, note: 'New count' },
+      { quantity: null, note: '' },
+    ],
+  )
+  assert.deepEqual(
+    opened.native
+      .prepare('SELECT * FROM count_line WHERE assignment_id <= 100 ORDER BY assignment_id, position')
+      .all(),
+    legacyLines,
+  )
+  assert.deepEqual(opened.native.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+test('aborts an invalid migration and leaves schema and legacy rows intact', async (t) => {
+  const { native, repo } = openDatabase()
+  t.after(() => native.close())
+  seedV1DraftCap(native)
+  native.exec('CREATE INDEX assignment_status_id ON assignment (id)')
+  await assert.rejects(repo.initialize(), /already exists/)
+  assert.equal(native.prepare('PRAGMA user_version').get()?.user_version, 1)
+  assert.equal(native.prepare('SELECT count(*) AS total FROM count_line').get()?.total, 200)
+  assert.equal(
+    native.prepare("SELECT 1 FROM pragma_table_info('assignment') WHERE name = 'status'").get(),
+    undefined,
+  )
+  native.exec('DROP INDEX assignment_status_id')
+  await repo.initialize()
+  assert.equal((await repo.listCounts()).length, 100)
+  native.exec('PRAGMA user_version = 42')
+  await assert.rejects(repo.initialize(), /Unsupported local database schema/)
+})
+
+test('pages draft history by descending ID without duplicates', async (t) => {
+  const { native, repo } = openDatabase()
+  t.after(() => native.close())
+  seedV1DraftCap(native)
+  await repo.initialize()
+  native.exec("UPDATE assignment SET status = 'archived'")
+  const first = await repo.listCounts('archived')
+  const second = await repo.listCounts('archived', first[49]?.id)
+  assert.equal(first.length, 51)
+  assert.equal(second.length, 50)
+  assert.deepEqual(
+    [...first.slice(0, 50), ...second].map(({ id }) => id),
+    Array.from({ length: 100 }, (_, index) => 100 - index),
+  )
+  assert.deepEqual(await repo.listCounts(), [])
 })
 
 test('failed aliases, missing products and observation storage faults roll back every dependent write', async (t) => {

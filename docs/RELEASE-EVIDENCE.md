@@ -50,9 +50,65 @@ The first camera attempts reported a missing lens and later showed a cropped QR 
 
 The November 27 compact check used an 864 × 1920 emulator display at 432 dpi (320 dp wide), dark mode and Android font scale 2.0. A simulated Enter key submitted the scan field and showed the complete leading-zero code in the result. The control reached the result through vertical scrolling. Tablet, rotation, and assistive technology workflows are still pending. [Compact lookup screenshot](evidence/compact-dark-lookup.png)
 
+## November 28 draft lifecycle and field checks
+
+**Source and scope.** Local working tree on `stockflow/draft-lifecycle`, based on `70de7d9148de2fc134d28ca21d6d92d744e9b46f`. The fast-forward-only pull reported an up-to-date `main`. All data was synthetic. The previous Android preview and the existing StockFlow instructions supplied in the working tree were preserved.
+
+**Migration and dataset.** Schema v2 adds a draft status and a status/ID index inside the startup transaction. Each v1 draft starts active. The fixture uses the v1 schema with 100 assignments, 200 count lines and one workspace. Draft 100 starts at revision 3 on its second line. Its first line has quantity zero and the note “Empty shelf”, and its second line has a NULL quantity. Both catalog items share an exact leading-zero barcode under different formats. The real SQLite test compares every original assignment at migration and all 200 original count lines after restart. It also checks rollback after a forced index conflict, refusal to restore at capacity, stale commands and paged history.
+
+| Local check | Result |
+| --- | --- |
+| V1 baseline | The v1 repository under Node SQLite created 100 drafts, rejected the 101st and offered no lifecycle action |
+| Node and Jest | `npm.cmd run test` passed 12/12. `npm.cmd run test:ui` passed 1/1. `npm.cmd run coverage` passed for the repository and inventory domain at 100% lines, 99.22% branches and 100% functions. Whole-app and changed-code coverage were not measured |
+| Static and content | `npm.cmd run typecheck`, `npm.cmd run lint`, `npm.cmd run format:check`, `npm.cmd run check:content` and `git diff --check` passed |
+| Metro separation | `node ../../scripts/check-ports.mjs 5764` confirmed the StockFlow port was free. Started `npm.cmd start` with `EXPO_OFFLINE=1` and `CI=1`, then `curl.exe -fsS http://127.0.0.1:5764/status` returned `packager-status:running`. OrderFlow uses 5762. The bundled preview runs without Metro |
+| Android package | Offline Gradle build passed on Windows with Node 24.15.0, npm 11.12.1, JDK 17.0.19 and Gradle 9.4.1. SDK Build Tools 36.0.0 `aapt dump badging`, `aapt dump permissions` and `aapt dump xmltree <apk> AndroidManifest.xml` confirmed the manifest below. `apksigner verify --verbose --print-certs` and `zipalign -c -P 16 4` passed. A static scan found all load segments in the 23 native libraries per ABI aligned to at least 16 KB. A 16 KB runtime remains pending |
+| Android upgrade and lookup | On the `StockFlow_API35` Pixel 6 x86-64 emulator (1080 × 2400, 420 dpi), the baseline APK rejected draft 101. The candidate installed in place with `adb install -r`. With airplane mode on and Wi-Fi off, manual entry worked after camera denial, the stripped-zero code missed, and both matches for `001204100007` waited for a deliberate selection |
+| Android draft recovery | Through the v2 UI, archived draft 100, created draft 101 and saved quantity 4. After a force-stop/relaunch, read draft 101 as active and draft 100 as archived with zero, “Empty shelf” and an uncounted row. Restore at capacity was refused. Cancelled discard once, then confirmed it for draft 101 and restored draft 100 to its previously saved second item. A second restart preserved the discarded draft and its quantity |
+| Android data reconciliation | After force-stop, read the synthetic app-private SQLite database and WAL using ADB `exec-out run-as com.localportfolio.stockflow.dev cat files/SQLite/stockflow.sqlite` and the corresponding `-wal` path. Python `sqlite3` confirmed schema v2, all original 100 IDs, cursors, creation times and 200 lines, 100 active drafts, one discarded draft, and successful integrity and foreign key checks |
+| Granted camera | The optional `--camera-fixture` leg and a fresh-process retry on the candidate did not decode the test QR. CameraX reported a capture-session configuration timeout. Used the offered manual fallback and successfully looked up `BOLT-01`. The November 27 synthetic decode belongs to the baseline APK |
+
+**Local APK manifest.** `android/app/build/outputs/apk/debug/app-debug.apk` is 121,127,640 bytes with SHA-256 `58ce94fa1600a5695f6a2db45fbb82c30e5c852899f2a619729377ecba7e14ce`. It embeds the JS bundle, uses `com.localportfolio.stockflow.dev` with versionName 0.1.0 and versionCode 1, and contains ARM64 and x86-64 libraries. It targets API 36 and has minimum API 24. The Android Debug certificate matches the baseline APK at `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`. The manifest grants Camera and the app-scoped non-exported receiver permission, disables backup and cleartext, and references explicit data extraction rules. The package has no Android Internet permission. Google Play currently requires API 36 or higher for standard phone submissions. [Play target API requirement](https://support.google.com/googleplay/android-developer/answer/11926878)
+
+### Reproduce the upgrade
+
+Use a Windows shell with the workspace Node and the configured Android SDK. Build from the bundled Android debug profile below with `--offline --max-workers=2` added to the Gradle command. Keep the November 26 debug APK and leave the candidate at the separate Gradle output path. Launch the dedicated, disposable API 35 x86-64 AVD using the QR fixture and a separate ADB server. The harness verifies the AVD name before it writes any test data. The reset applies to the synthetic app fixture on that emulator.
+
+```powershell
+$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
+$env:ANDROID_AVD_HOME=(Resolve-Path '.local/avd').Path
+$env:ANDROID_ADB_SERVER_PORT='5046'
+$stockflowCamera=(Resolve-Path 'tests/fixtures/stockflow-camera.png').Path
+& "$env:ANDROID_HOME/platform-tools/adb.exe" -P 5046 start-server
+& "$env:ANDROID_HOME/emulator/emulator.exe" -avd StockFlow_API35 -port 5592 -read-only -no-snapshot -no-window -no-audio -gpu swiftshader_indirect -camera-back "imagefile:$stockflowCamera" -camera-front emulated
+```
+
+After Android reports boot complete, run the fixture and witness in a second shell.
+
+```powershell
+$env:Path="$(Resolve-Path '../../.tools/node-v24.15.0-win-x64');$env:Path"
+$stockflowFixture=Join-Path (Resolve-Path '.local').Path ('draft-v1-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '.sqlite')
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; import { seedV1DraftCap } from './tests/fixtures/v1-draft-cap.ts'; const db = new DatabaseSync(process.argv[1]); seedV1DraftCap(db); db.close()" "$stockflowFixture"
+$stockflowBaseline='.local/artifacts/StockFlow-Android-Preview.apk'
+$stockflowCandidate='android/app/build/outputs/apk/debug/app-debug.apk'
+python tools/android-witness.py emulator-5592 --adb-port 5046 --reset-test-app --lifecycle-upgrade $stockflowBaseline $stockflowCandidate $stockflowFixture --evidence .local/witness-lifecycle
+```
+
+### Promotion and open items
+
+| Environment | Status and owner |
+| --- | --- |
+| Local debug | This working tree and synthetic fixture are the review units. No provider capacity is required and estimated incremental hosting cost is $0 |
+| Hosted staging | No deployment or StockSync inventory endpoint is configured. A public support and privacy site and any connected pilot require owner authorization and actual free-plan/headroom verification. StockSync would remain the inventory writer |
+| Play test track | The owner needs to approve a permanent package ID and upload key custody. Expo and the generated native project currently select the development ID, and the generated release build type selects debug signing. The release engineer needs to align Expo/native identity, use a monotonic versionCode and produce a signed ARM64 AAB. Check package/signer against the approved Play record, audit the final bundle and verify native library alignment and a 16 KB runtime. [Android 16 KB verification](https://developer.android.com/guide/practices/page-sizes) |
+| Physical pilot | An authorized tester needs to install and upgrade from the intended track and repeat offline counting, denial/manual fallback, real barcode camera scans and TalkBack. Validate rugged wedge input on the specific approved hardware and iOS on a supported Mac/device |
+| Production | Publication and rollout await owner approval, track results, declaration and listing review, privacy/support URLs, assigned support ownership and tested backup/restore for operational data. Local SQLite upgrade verification covers records already on the device |
+
+Pilot the signed build on the intended track with synthetic data first. Verify the v1-to-v2 upgrade before expanding distribution. If the pilot uncovers a migration or runtime defect, halt promotion and ship a higher-version forward fix after checking the fixture and an authorized backup/restore rehearsal. The v1 binary rejects schema v2, so downgrading in place would block access to the drafts. Discarded draft history stays on-device for the life of that local store.
+
 ## Build and release plan
 
-Pending approval, choose a temporary development/IT application ID, then confirm the permanent owner namespace, exact package/bundle values and signing custody before release work. Use a single product version, monotonic version code/build number, original icon/adaptive icon/splash, explicit native permission copy and disabled remote updates. The local-only artifact needs a verified network-free manifest. The connected artifact requires approved HTTPS with a trusted certificate. Development-only loopback exceptions never enter release settings. Disable camera audio recording and inspect the packaged microphone, storage, backup/transfer and export permissions.
+The development build uses `com.localportfolio.stockflow.dev`. Confirm the permanent owner namespace, exact package/bundle values and signing custody before release work. Use a single product version, monotonic version code/build number, original icon/adaptive icon/splash, explicit native permission copy and disabled remote updates. The local-only artifact needs a verified network-free manifest. A connected artifact would require approved HTTPS with a trusted certificate. Development-only loopback exceptions never enter release settings. Disable camera audio recording and inspect the packaged microphone, storage, backup/transfer and export permissions.
 
 After an authorized implementation, planned Android verification is local Expo prebuild followed by the pinned Gradle wrapper. Build development for device interaction and run `gradlew.bat :app:assembleRelease` from the generated Android project for the authorized release flavor after signing configuration. Verify two clean builds, compare digests, inspect package ID and Android manifest, run `apksigner verify --verbose --print-certs` and record SHA-256. Verify installed release launch with Metro stopped. On a disposable authorized device, install a previous APK and `adb -s <serial> install -r <next.apk>`. Verify signature identity, migration and draft survival. Staged evidence includes exact commands, environment, logs, outcome, hashes and discrepancies. [Android signature tool](https://developer.android.com/tools/apksigner)
 
@@ -60,7 +116,7 @@ For iOS on a compatible Mac, generate the iOS workspace with the matching Expo S
 
 ## Local preview build on Windows
 
-The development build uses the native Expo client and a loopback Metro server. Prebuild Android with the preview variables unset, assemble a regular debug APK and use ADB reverse port 5762 on your dedicated development emulator. Start Metro with `npm.cmd start`.
+The development build uses the native Expo client and a loopback Metro server. Prebuild Android with the preview variables unset, assemble a regular debug APK and use ADB reverse port 5764 on the dedicated StockFlow emulator. Start Metro with `npm.cmd start`. OrderFlow uses port 5762.
 
 For the bundled offline preview, use the task folder and the following local build commands. Use `--offline` for Gradle when the matching dependency cache is already populated. The native generation flags embed the JavaScript bundle, omit the Expo developer launcher, disable React Native development support and remove Android Internet permission. A debug key is used for local evaluation.
 

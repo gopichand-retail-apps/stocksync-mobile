@@ -1,7 +1,7 @@
 import { usePreventRemove } from '@react-navigation/native'
 import { useCallback, useRef, useState } from 'react'
 import { Alert, Keyboard, View } from 'react-native'
-import type { Assignment, CountLine } from '../data/repository'
+import type { Assignment, CountLine, DraftStatus } from '../data/repository'
 import { useWorkspace } from '../data/workspace'
 import { InventoryError, MAX_NOTE_LENGTH, MAX_QUANTITY, parseQuantity } from '../domain/inventory'
 import type { ScreenProps } from '../navigation'
@@ -28,8 +28,9 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
   const { id } = route.params
   const load = useCallback(() => repository.getAssignment(id), [repository, id])
   const count = useFocusedData(load)
-  const [review, setReview] = useState(false)
+  const [review, setReview] = useState(route.params.review ?? false)
   const [savedRevision, setSavedRevision] = useState<number>()
+  const lifecycle = useOperation()
   const assignment = count.data
 
   if (!assignment || count.failed) {
@@ -41,26 +42,89 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
     )
   }
 
-  const line = assignment.lines[assignment.cursor]
-  if (!line) throw new Error('Local count cursor is invalid')
-  if (review) {
+  if (review || assignment.status !== 'active') {
+    const active = assignment.status === 'active'
+    const archived = assignment.status === 'archived'
+    const statusMessage = active ? 'reviewInfo' : archived ? 'archivedInfo' : 'discardedInfo'
+    const draft = assignment
+
+    function changeStatus(status: DraftStatus) {
+      void lifecycle.run(async () => {
+        await repository.changeDraftStatus(draft, status)
+        count.setData({ ...draft, status, revision: draft.revision + 1 })
+        if (status === 'active') setReview(false)
+      })
+    }
+
+    function discardDraft() {
+      Alert.alert(t('discardDraft'), t('discardDraftInfo'), [
+        { text: t('cancel'), style: 'cancel' },
+        { text: t('discardDraft'), style: 'destructive', onPress: () => changeStatus('discarded') },
+      ])
+    }
+
     return (
       <ListPage
         workspace={workspace}
-        header={<Heading title="reviewTitle" description="reviewInfo" />}
+        header={
+          <>
+            <Heading title="reviewTitle" description={statusMessage} />
+            <Notice message={lifecycle.error} />
+            {lifecycle.error === 'stale' && (
+              <Button
+                label={t('retry')}
+                variant="secondary"
+                onPress={() => {
+                  lifecycle.setError(undefined)
+                  count.retry()
+                }}
+              />
+            )}
+            <View style={layout.row}>
+              {active && (
+                <>
+                  <Button label={t('resume')} onPress={() => setReview(false)} disabled={lifecycle.busy} />
+                  <Button
+                    label={t('archiveDraft')}
+                    variant="secondary"
+                    onPress={() => changeStatus('archived')}
+                    disabled={lifecycle.busy}
+                  />
+                </>
+              )}
+              {archived && (
+                <Button
+                  label={t('restoreDraft')}
+                  onPress={() => changeStatus('active')}
+                  disabled={lifecycle.busy}
+                />
+              )}
+              {(active || archived) && (
+                <Button
+                  label={t('discardDraft')}
+                  variant="subtle"
+                  onPress={discardDraft}
+                  disabled={lifecycle.busy}
+                />
+              )}
+              <Button
+                label={t('backToWork')}
+                variant="secondary"
+                onPress={() => navigation.goBack()}
+                disabled={lifecycle.busy}
+              />
+            </View>
+          </>
+        }
         data={assignment.lines}
         itemKey={(item) => String(item.position)}
         renderItem={({ item }) => <SummaryLine item={item} />}
-        footer={
-          <>
-            <Button label={t('resume')} onPress={() => setReview(false)} />
-            <Button label={t('backToWork')} variant="secondary" onPress={() => navigation.goBack()} />
-          </>
-        }
       />
     )
   }
 
+  const line = assignment.lines[assignment.cursor]
+  if (!line) throw new Error('Local count cursor is invalid')
   return (
     <CountEditor
       key={`${assignment.id}-${assignment.revision}`}

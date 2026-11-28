@@ -83,11 +83,13 @@ Fabric renders native UI. TurboModules expose typed native capabilities. JSI is 
 | --- | --- |
 | App and navigation | `src/App.tsx` opens private SQLite, shows setup or the native stack, and provides retry on startup failure |
 | Catalog and lookup | `src/features/catalog.tsx` validates manual input and saves a product and barcode atomically. `src/features/scan.tsx` shows an exact match, an explicit set of choices or an empty result. `src/features/camera.tsx` handles permission, foreground state and one accepted scan per opening |
-| Count work | `src/features/work.tsx` creates and resumes ordered drafts. `src/features/count.tsx` saves quantities and notes, guards unsaved edits and distinguishes zero from an uncounted row in review |
+| Count work | `src/features/work.tsx` lists active drafts and pages archived and discarded history by ID. `src/features/count.tsx` saves quantities and notes, guards unsaved edits and distinguishes zero from an uncounted row. Review provides archive, restore and confirmed discard actions |
 | Data | `src/data/schema.ts` owns the SQLite schema. `src/data/database.ts` serializes one connection's reads and transactions. `src/data/repository.ts` owns constraints, catalog matching and revision-checked count updates |
 | Localization and theme | `src/shared/content.ts` selects English or Arabic from the device locale and formats counts. `tools/check-content.ts` validates both dictionaries. `src/shared/ui.tsx` owns semantic controls, touch sizes, safe areas and layout. System appearance selects the palette |
 
 The installed preview uses manual item entry. CSV import, remote identity, receiving, adjustments, stock posting, mobile command replay and export are future work. The local capture schema contains no stock balance or receipt table.
+
+SQLite schema v2 adds a status to every draft in one transaction. V1 drafts become active with their existing IDs, revisions, cursor and count lines. Only active drafts use the 100-slot limit. Archiving frees a slot and leaves a read-only draft. Restoring requires a free slot and resumes at the saved cursor. Confirmed discard keeps the observations in read-only history for the life of the local store and is terminal. See the [device contract](04-DATA-AND-API-CONTRACTS.md#local-repository).
 
 [Data model, contracts and recovery](04-DATA-AND-API-CONTRACTS.md)
 

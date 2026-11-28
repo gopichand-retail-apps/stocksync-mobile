@@ -14,8 +14,8 @@ Record input method separately. Each row needs exact device/build, screen and ke
 
 | Method | Proposed repeatable check | Status |
 | --- | --- | --- |
-| Manual | Type a leading-zero code, select an ambiguous match, deny camera and repeat, interrupt and restore correct focus | Leading-zero lookup, unknown result and camera denial recovery passed on the emulator. Ambiguous matching passed at the repository boundary |
-| Camera | One accepted result from repeated frames, new intent on explicit rescan, background/unmount, glare and known/unknown symbologies using authorized printed labels | Synthetic QR decode and lookup passed on the emulator with the corrected fixture. Physical imaging, glare and repeated-scan profiling remain pending |
+| Manual | Type a leading-zero code, select an ambiguous match, deny camera and repeat, interrupt and restore correct focus | Leading-zero lookup, stripped-zero miss, camera denial and explicit ambiguous selection passed in the offline Android upgrade witness. [November 28 evidence](RELEASE-EVIDENCE.md#november-28-draft-lifecycle-and-field-checks) |
+| Camera | One accepted result from repeated frames, new intent on explicit rescan, background/unmount, glare and known/unknown symbologies using authorized printed labels | Synthetic QR decode passed on the November 27 preview. The November 28 candidate hit an emulator camera startup timeout. Physical imaging, glare and repeated-scan profiling remain pending |
 | Keyboard wedge | Configured CR, LF or CRLF, duplicate suffix behavior, focus recovery and two intentional same-code scans | Simulated Enter lookup passed. CR/LF and bounds logic passed in unit tests. Physical wedge behavior remains pending |
 | Vendor intent / SDK | Validate device/app scope, delivery format/symbology and paused scanner lifecycle on the approved physical device | Out of first slice |
 
