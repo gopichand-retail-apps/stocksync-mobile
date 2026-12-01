@@ -29,11 +29,11 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
   const load = useCallback(() => repository.getAssignment(id), [repository, id])
   const count = useFocusedData(load)
   const [review, setReview] = useState(route.params.review ?? false)
-  const [savedRevision, setSavedRevision] = useState<number>()
+  const [saved, setSaved] = useState<{ revision: number; observation: boolean }>()
   const lifecycle = useOperation()
   const assignment = count.data
 
-  if (!assignment || count.failed) {
+  if (!assignment) {
     return (
       <Page workspace={workspace}>
         <Heading title={count.failed ? 'startupError' : 'loading'} />
@@ -70,6 +70,7 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
           <>
             <Heading title="reviewTitle" description={statusMessage} />
             <Notice message={lifecycle.error} />
+            {count.failed && <CountRefresh retry={count.retry} />}
             {lifecycle.error === 'stale' && (
               <Button
                 label={t('retry')}
@@ -130,15 +131,26 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
       key={`${assignment.id}-${assignment.revision}`}
       assignment={assignment}
       line={line}
-      saved={savedRevision === assignment.revision}
-      updated={(updated, saved) => {
+      saved={saved?.revision === assignment.revision ? saved : undefined}
+      refreshFailed={count.failed}
+      updated={(updated, observation) => {
         count.setData(updated)
-        setSavedRevision(saved ? updated.revision : undefined)
+        setSaved({ revision: updated.revision, observation })
+        count.retry()
       }}
       review={() => setReview(true)}
       reload={count.retry}
       dispatch={navigation.dispatch}
     />
+  )
+}
+
+function CountRefresh({ retry }: { retry: () => void }) {
+  return (
+    <>
+      <Notice message="countRefreshFailed" />
+      <Button label={t('refreshCount')} variant="secondary" onPress={retry} />
+    </>
   )
 }
 
@@ -172,6 +184,7 @@ function CountEditor({
   assignment,
   line,
   saved,
+  refreshFailed,
   updated,
   review,
   reload,
@@ -179,8 +192,9 @@ function CountEditor({
 }: {
   assignment: Assignment
   line: CountLine
-  saved: boolean
-  updated: (assignment: Assignment, saved: boolean) => void
+  saved?: { observation: boolean }
+  refreshFailed: boolean
+  updated: (assignment: Assignment, observation: boolean) => void
   review: () => void
   reload: () => void
   dispatch: ScreenProps<'Count'>['navigation']['dispatch']
@@ -192,6 +206,7 @@ function CountEditor({
   const qtyRef = useRef<FieldHandle>(null)
   const op = useOperation()
   const dirty = quantity !== originalQuantity || note !== line.note
+  const locked = op.busy || op.checkingWrite
   usePreventRemove(dirty || op.busy, ({ data }) => {
     if (!op.busy) confirmDiscard(dirty, () => dispatch(data.action))
   })
@@ -211,18 +226,39 @@ function CountEditor({
   function save() {
     void op.run(async () => {
       const observed = numberValue()
-      await repository.saveObservation({ id, revision, position: cursor, quantity: observed, note })
-      Keyboard.dismiss()
-      updated(await repository.getAssignment(id), true)
+      const result = await repository.saveObservation({
+        id,
+        revision,
+        position: cursor,
+        quantity: observed,
+        note,
+      })
+      op.accept(result, (saved) => {
+        Keyboard.dismiss()
+        updated(
+          {
+            ...assignment,
+            revision: saved.revision,
+            lines: lines.map((item) =>
+              item.position === saved.position
+                ? { ...item, quantity: saved.quantity, note: saved.note }
+                : item,
+            ),
+          },
+          true,
+        )
+      })
     })
   }
 
   function advance(position: number) {
     confirmDiscard(dirty, () => {
       void op.run(async () => {
-        await repository.saveCursor({ id, revision, position })
-        Keyboard.dismiss()
-        updated(await repository.getAssignment(id), false)
+        const result = await repository.saveCursor({ id, revision, position })
+        op.accept(result, (saved) => {
+          Keyboard.dismiss()
+          updated({ ...assignment, revision: saved.revision, cursor: saved.position }, false)
+        })
       })
     })
   }
@@ -243,7 +279,16 @@ function CountEditor({
       <Label strong tone="accent" size={14}>
         {t('countProgress', { counted, total: lines.length })}
       </Label>
-      <Notice message={saved ? 'observationSaved' : undefined} kind="success" />
+      <Notice
+        message={!dirty && !locked && saved?.observation ? 'observationSaved' : undefined}
+        kind="success"
+      />
+      {refreshFailed && (
+        <>
+          {!dirty && saved && !saved.observation && <Notice message="cursorSaved" kind="success" />}
+          <CountRefresh retry={reload} />
+        </>
+      )}
       <Panel>
         <Label size={14} tone="muted">
           {t('countLine', { position: cursor + 1, total: lines.length })}
@@ -253,7 +298,17 @@ function CountEditor({
         </Label>
         <Label tone="muted">{t('skuValue', { sku: line.sku })}</Label>
         <Label size={14} tone="muted">
-          {line.quantity === null ? t('uncounted') : t('saved')}
+          {t(
+            op.checkingWrite
+              ? 'unconfirmedWrite'
+              : op.busy
+                ? 'busy'
+                : dirty
+                  ? 'unsavedObservation'
+                  : line.quantity === null
+                    ? 'uncounted'
+                    : 'saved',
+          )}
         </Label>
         <Field
           ref={qtyRef}
@@ -263,46 +318,50 @@ function CountEditor({
           keyboardType="number-pad"
           maxLength={6}
           invalid={op.error === 'quantityError'}
-          editable={!op.busy}
+          editable={!locked}
           style={{ fontSize: 28, fontVariant: ['tabular-nums'] }}
         />
         <View style={layout.row}>
-          <Button variant="secondary" label={t('decrease')} onPress={() => step(-1)} disabled={op.busy} />
-          <Button variant="secondary" label={t('increase')} onPress={() => step(1)} disabled={op.busy} />
+          <Button variant="secondary" label={t('decrease')} onPress={() => step(-1)} disabled={locked} />
+          <Button variant="secondary" label={t('increase')} onPress={() => step(1)} disabled={locked} />
         </View>
         <Field
           label={t('note')}
           value={note}
           onChangeText={setNote}
           maxLength={MAX_NOTE_LENGTH}
-          editable={!op.busy}
+          editable={!locked}
           multiline
         />
-        <Notice message={op.error} />
+        <Notice message={op.checkingWrite ? undefined : op.error} />
         {op.error === 'stale' && (
           <Button label={t('retry')} variant="secondary" onPress={() => confirmDiscard(dirty, reload)} />
         )}
-        <Button label={t(op.busy ? 'busy' : 'saveObservation')} onPress={save} disabled={op.busy} />
+        {op.checkingWrite ? (
+          <Button label={t('checkSave')} onPress={op.retryCheck} disabled={op.busy} />
+        ) : (
+          <Button label={t(op.busy ? 'busy' : 'saveObservation')} onPress={save} disabled={op.busy} />
+        )}
       </Panel>
       <View style={layout.row}>
         <Button
           label={t('previous')}
           variant="secondary"
           onPress={() => advance(cursor - 1)}
-          disabled={cursor === 0 || op.busy}
+          disabled={cursor === 0 || locked}
         />
         <Button
           label={t('next')}
           variant="secondary"
           onPress={() => advance(cursor + 1)}
-          disabled={cursor + 1 === lines.length || op.busy}
+          disabled={cursor + 1 === lines.length || locked}
         />
       </View>
       <Button
         label={t('review')}
         variant="subtle"
         onPress={() => confirmDiscard(dirty, review)}
-        disabled={op.busy}
+        disabled={locked}
       />
     </Page>
   )

@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -188,9 +189,9 @@ def create_count(device):
     device.tap("Start count")
 
 
-def lifecycle_upgrade(device, baseline, candidate, fixture):
+def install_seeded_preview(device, apk, fixture):
     # Only the dedicated disposable StockFlow preview emulator reaches this path.
-    device.call("install", "-r", str(baseline))
+    device.call("install", "-r", str(apk))
     device.call("shell", "pm", "clear", PACKAGE)
     device.call("push", str(fixture), "/data/local/tmp/stockflow-v1.sqlite")
     device.call("shell", "run-as", PACKAGE, "mkdir", "-p", "files/SQLite")
@@ -200,6 +201,10 @@ def lifecycle_upgrade(device, baseline, candidate, fixture):
     device.call("shell", "rm", "/data/local/tmp/stockflow-v1.sqlite")
     device.launch()
     device.find("Scan & look up")
+
+
+def lifecycle_upgrade(device, baseline, candidate, fixture):
+    install_seeded_preview(device, baseline, fixture)
     device.tap("Work")
     device.find("Count 100", scroll=True)
     create_count(device)
@@ -275,6 +280,94 @@ def verify_discard_and_restore(device):
     print("Discarded draft remained readable after restart", flush=True)
 
 
+def review_upgrade(device, baseline, candidate, fixture):
+    install_seeded_preview(device, baseline, fixture)
+    device.call("shell", "am", "force-stop", PACKAGE)
+    device.call("install", "-r", str(candidate))
+    device.launch()
+    device.find("Scan & look up")
+
+    device.field("Barcode, SKU or item name", "Test Bolt")
+    device.key(4)
+    device.tap("Look up")
+    device.tap("Next results", scroll=True)
+    device.tap("Test Bolt · BOLT-25", scroll=True)
+    device.find("SKU BOLT-25", scroll=True)
+    device.screenshot("name-page-2")
+    print("Broad name lookup selected BOLT-25 on page two", flush=True)
+
+    restart(device)
+    lookup(device, ambiguous=True)
+    print("Camera denial and exact or ambiguous leading-zero lookup passed", flush=True)
+    restart(device)
+    device.tap("Catalog")
+    add_item(device, "Test Washer", "WASHER-01", "00000777")
+    print("Catalog save acknowledged WASHER-01", flush=True)
+
+    restart(device)
+    device.tap("Work")
+    device.find("Count 100", scroll=True)
+    device.tap("Resume count", scroll=True)
+    device.find("Test Nut")
+    device.tap("Previous item", scroll=True)
+    device.find("Test Bolt")
+    device.tap("Note (optional)", scroll=True, editable=True)
+    device.key(123)
+    device.call("shell", "input", "keyevent", *("67" for _ in "Empty shelf"))
+    device.call("shell", "input", "text", "Still%sempty")
+    device.key(4)
+    device.find("Unsaved changes", scroll=True)
+    device.tap("Save observation", scroll=True)
+    device.find("Observation saved on this device.", scroll=True)
+    device.tap("Next item", scroll=True)
+    device.find("Test Nut")
+
+    restart(device)
+    device.tap("Work")
+    device.tap("Resume count", scroll=True)
+    device.find("Test Nut")
+    device.tap("Review draft", scroll=True)
+    device.find("0 each", scroll=True)
+    device.find("Still empty", scroll=True)
+    device.find("Uncounted", scroll=True)
+    device.screenshot("recovered-corrected-count")
+    print("V1 draft kept its zero and untouched line, and restored the edited note and cursor", flush=True)
+    reconcile_review_store(device, fixture)
+
+
+def reconcile_review_store(device, fixture):
+    device.call("shell", "am", "force-stop", PACKAGE)
+    path = "files/SQLite/stockflow.sqlite"
+    copy = device.evidence / "review.sqlite"
+    copy.write_bytes(device.call("exec-out", "run-as", PACKAGE, "cat", path))
+    files = device.read("shell", "run-as", PACKAGE, "ls", "files/SQLite").splitlines()
+    wal = b""
+    if "stockflow.sqlite-wal" in files:
+        wal = device.call("exec-out", "run-as", PACKAGE, "cat", f"{path}-wal")
+    copy.with_name("review.sqlite-wal").write_bytes(wal)
+    with sqlite3.connect(fixture) as before, sqlite3.connect(copy) as after:
+        assignments = "SELECT id, revision, cursor, created_at FROM assignment ORDER BY id"
+        lines = "SELECT * FROM count_line ORDER BY assignment_id, position"
+        products = "SELECT * FROM product ORDER BY id"
+        aliases = "SELECT * FROM barcode_alias ORDER BY id"
+        original = before.execute(assignments).fetchall()
+        assert len(original) == 100
+        assert after.execute(assignments).fetchall() == [*original[:-1], (100, 6, 1, original[-1][3])]
+        original_lines = before.execute(lines).fetchall()
+        assert len(original_lines) == 200
+        assert after.execute(lines).fetchall() == [
+            *original_lines[:198], (100, 0, 1, 0, "Still empty"), original_lines[-1]
+        ]
+        assert after.execute(products).fetchall()[:-1] == before.execute(products).fetchall()
+        assert after.execute(aliases).fetchall()[:-1] == before.execute(aliases).fetchall()
+        assert after.execute("SELECT count(*) FROM product WHERE sku = 'WASHER-01'").fetchone() == (1,)
+        assert after.execute("SELECT count(*) FROM product").fetchone() == (27,)
+        assert after.execute("PRAGMA user_version").fetchone() == (2,)
+        assert after.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert after.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("SQLite reconciled 27 products, 100 assignment IDs and 200 count lines", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial")
@@ -282,11 +375,18 @@ def main():
     parser.add_argument("--evidence", type=Path, default=Path(".local/witness"))
     parser.add_argument("--camera-fixture", action="store_true")
     parser.add_argument("--reset-test-app", action="store_true")
-    parser.add_argument("--lifecycle-upgrade", type=Path, nargs=3, metavar=("V1_APK", "V2_APK", "V1_DB"))
+    upgrades = parser.add_mutually_exclusive_group()
+    upgrades.add_argument("--lifecycle-upgrade", type=Path, nargs=3, metavar=("V1_APK", "V2_APK", "V1_DB"))
+    upgrades.add_argument("--review-upgrade", type=Path, nargs=3, metavar=("V1_APK", "CANDIDATE", "V1_DB"))
     args = parser.parse_args()
     device = Emulator(args.serial, args.evidence, args.adb_port)
     device.call("shell", "cmd", "connectivity", "airplane-mode", "enable")
     device.call("shell", "svc", "wifi", "disable")
+    if args.review_upgrade:
+        if not args.reset_test_app:
+            parser.error("--review-upgrade requires --reset-test-app on the dedicated emulator")
+        review_upgrade(device, *args.review_upgrade)
+        return
     if args.lifecycle_upgrade:
         if not args.reset_test_app:
             parser.error("--lifecycle-upgrade requires --reset-test-app on the dedicated emulator")

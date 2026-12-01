@@ -1,8 +1,8 @@
 import { useFocusEffect } from '@react-navigation/native'
-import { useCallback, useRef, useState } from 'react'
+import { type SetStateAction, useCallback, useRef, useState } from 'react'
 
 export function useFocusedData<T>(load: () => Promise<T>) {
-  const [data, setData] = useState<T>()
+  const [data, setSnapshot] = useState<T>()
   const [failed, setFailed] = useState(false)
   const generation = useRef(0)
   const refresh = useCallback(() => {
@@ -10,7 +10,7 @@ export function useFocusedData<T>(load: () => Promise<T>) {
     setFailed(false)
     void load().then(
       (value) => {
-        if (generation.current === request) setData(value)
+        if (generation.current === request) setSnapshot(value)
       },
       () => {
         if (generation.current === request) setFailed(true)
@@ -26,6 +26,12 @@ export function useFocusedData<T>(load: () => Promise<T>) {
       }
     }, [refresh]),
   )
+
+  const setData = useCallback((value: SetStateAction<T | undefined>) => {
+    generation.current += 1
+    setFailed(false)
+    setSnapshot(value)
+  }, [])
 
   return {
     data,

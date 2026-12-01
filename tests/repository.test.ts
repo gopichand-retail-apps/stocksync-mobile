@@ -31,6 +31,9 @@ function openDatabase(path = ':memory:') {
         .all(...params)
         .map((row) => ({ ...row }) as T)
     },
+    async isInTransactionAsync() {
+      return native.isTransaction
+    },
     async withTransactionAsync(task) {
       native.exec('BEGIN')
       try {
@@ -42,7 +45,7 @@ function openDatabase(path = ':memory:') {
       }
     },
   }
-  return { native, repo: new StockFlowRepository(new SerialDatabase(conn)) }
+  return { native, conn, repo: new StockFlowRepository(new SerialDatabase(conn)) }
 }
 
 async function createFixture(context: TestContext) {
@@ -72,23 +75,67 @@ test('looks up exact codes, enforces formats and leaves ambiguous matches for se
   await repo.addProduct(first)
   await repo.addProduct({ ...second, barcode: first.barcode, format: 'code128' })
   assert.deepEqual(
-    (await repo.lookup({ source: 'manual', value: `${first.barcode}\r\n` })).map((item) => item.sku),
+    (await repo.lookup({ source: 'manual', value: `${first.barcode}\r\n` })).items.map((item) => item.sku),
     ['BOLT-01', 'NUT-01'],
   )
   assert.equal(
-    (await repo.lookup({ source: 'camera', value: first.barcode, format: 'upc_a' }))[0]?.sku,
+    (await repo.lookup({ source: 'camera', value: first.barcode, format: 'upc_a' })).items[0]?.sku,
     first.sku,
   )
-  assert.equal((await repo.lookup({ source: 'manual', value: 'bolt-01' }))[0]?.barcode, first.barcode)
-  assert.equal((await repo.lookup({ source: 'manual', value: ' bolt ' }))[0]?.name, first.name)
-  assert.deepEqual(await repo.lookup({ source: 'manual', value: '1204100007' }), [])
-  assert.deepEqual(await repo.lookup({ source: 'camera', value: first.barcode, format: 'ean13' }), [])
-  assert.deepEqual(await repo.lookup({ source: 'manual', value: "%_' OR 1=1--" }), [])
+  assert.equal((await repo.lookup({ source: 'manual', value: 'bolt-01' })).items[0]?.barcode, first.barcode)
+  assert.equal((await repo.lookup({ source: 'manual', value: ' bolt ' })).items[0]?.name, first.name)
+  assert.deepEqual((await repo.lookup({ source: 'manual', value: '1204100007' })).items, [])
+  assert.deepEqual((await repo.lookup({ source: 'camera', value: first.barcode, format: 'ean13' })).items, [])
+  assert.deepEqual((await repo.lookup({ source: 'manual', value: "%_' OR 1=1--" })).items, [])
   await assert.rejects(repo.addProduct({ ...second, sku: 'bolt-01' }), /duplicateSku/)
   await assert.rejects(repo.addProduct({ ...first, sku: 'NEW' }), /duplicateBarcode/)
   await repo.addProduct({ ...second, name: 'CAFÉ Filters', sku: 'FILTER-01' })
-  assert.equal((await repo.lookup({ source: 'manual', value: 'cafe\u0301' }))[0]?.name, 'CAFÉ Filters')
+  assert.equal((await repo.lookup({ source: 'manual', value: 'cafe\u0301' })).items[0]?.name, 'CAFÉ Filters')
   assert.equal((await repo.listProducts()).length, 3)
+})
+
+test('paginates tied name matches by SKU and ID, with exact boundaries and no duplicate IDs', async (t) => {
+  const { repo } = await createFixture(t)
+  const lookup = { source: 'manual', value: 'Test Bolt' } as const
+  const save = (index: number) => {
+    const suffix = String(index).padStart(2, '0')
+    return repo.addProduct({
+      name: 'Test Bolt',
+      sku: index % 2 ? `BOLT-${suffix}` : `bolt-${suffix}`,
+      barcode: `CODE-${suffix}`,
+      format: 'qr',
+    })
+  }
+  assert.deepEqual((await repo.lookup(lookup)).items, [])
+  await save(5)
+  const one = await repo.lookup(lookup)
+  assert.equal(one.items.length, 1)
+  assert.equal(one.next, undefined)
+
+  const indexes = Array.from({ length: 25 }, (_, i) => 25 - i).filter((index) => index !== 5)
+  for (const index of indexes.slice(0, 19)) await save(index)
+  const twenty = await repo.lookup(lookup)
+  assert.equal(twenty.items.length, 20)
+  assert.equal(twenty.next, undefined)
+  await save(1)
+  const twentyOne = await repo.lookup(lookup)
+  assert.ok(twentyOne.next)
+  const tail = await repo.lookup(lookup, twentyOne.next)
+  assert.equal(tail.items.length, 1)
+  assert.equal(tail.items[0]?.sku, 'BOLT-25')
+  assert.equal(tail.next, undefined)
+
+  for (const index of [2, 3, 4, 6]) await save(index)
+  const firstPage = await repo.lookup(lookup)
+  assert.ok(firstPage.next)
+  const secondPage = await repo.lookup(lookup, firstPage.next)
+  assert.equal(secondPage.next, undefined)
+  const all = [...firstPage.items, ...secondPage.items]
+  assert.equal(new Set(all.map(({ id }) => id)).size, 25)
+  assert.deepEqual(
+    all.map(({ sku }) => sku.toUpperCase()),
+    Array.from({ length: 25 }, (_, i) => `BOLT-${String(i + 1).padStart(2, '0')}`),
+  )
 })
 
 test('count draft survives closing and reopening a real SQLite file with zero, note and cursor intact', async (t) => {
@@ -127,6 +174,93 @@ test('count draft survives closing and reopening a real SQLite file with zero, n
     ],
   )
   assert.deepEqual(await opened.repo.listCounts(), [{ id: countId, counted: 1, total: 2 }])
+})
+
+test('reconciles lost commit acknowledgments by identity and survives reopening the SQLite file', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stockflow-commit-'))
+  const path = join(folder, 'commit.sqlite')
+  let opened = openDatabase(path)
+  t.after(() => {
+    opened.native.close()
+    unlinkSync(path)
+    rmdirSync(folder)
+  })
+  const { repo, conn } = opened
+  await repo.initialize()
+  await repo.createWorkspace({ name: 'Test Supplies', location: 'Aisle 3' })
+  const transaction = conn.withTransactionAsync
+  const read = conn.getFirstAsync
+  let loseAck = false
+  let failCheck = false
+  conn.withTransactionAsync = async (task) => {
+    await transaction(task)
+    if (loseAck) {
+      loseAck = false
+      throw new Error('Lost commit acknowledgment')
+    }
+  }
+  conn.getFirstAsync = async <T>(sql: string, ...params: SqlValue[]) => {
+    if (failCheck && sql.includes('a.revision = ?')) throw new Error('Verification read unavailable')
+    return read<T>(sql, ...params)
+  }
+
+  loseAck = true
+  const saved = await repo.addProduct(first)
+  assert.deepEqual(saved, { value: { ...first, id: 1 } })
+  await assert.rejects(repo.addProduct(first), /duplicateSku/)
+  const catalogRead = conn.getAllAsync
+  conn.getAllAsync = async () => {
+    throw new Error('Catalog refresh unavailable')
+  }
+  await assert.rejects(repo.listProducts(), /Catalog refresh unavailable/)
+  conn.getAllAsync = catalogRead
+  assert.deepEqual(await repo.listProducts(), [saved.value])
+  const id = await repo.createAssignment([saved.value.id])
+  loseAck = true
+  failCheck = true
+  const observation = await repo.saveObservation({
+    id,
+    revision: 1,
+    position: 0,
+    quantity: 0,
+    note: ' Empty shelf ',
+  })
+  assert.deepEqual(observation.value, { revision: 2, position: 0, quantity: 0, note: 'Empty shelf' })
+  assert.ok(observation.verify)
+  await assert.rejects(observation.verify(), /Verification read unavailable/)
+  failCheck = false
+  assert.equal(await observation.verify(), true)
+  conn.getAllAsync = async () => {
+    throw new Error('Count refresh unavailable')
+  }
+  await assert.rejects(repo.getAssignment(id), /Count refresh unavailable/)
+  conn.getAllAsync = catalogRead
+
+  opened.native.close()
+  opened = openDatabase(path)
+  await opened.repo.initialize()
+  assert.deepEqual(await opened.repo.listProducts(), [saved.value])
+  const draft = await opened.repo.getAssignment(id)
+  assert.equal(draft.revision, 2)
+  assert.deepEqual(draft.lines, [
+    { position: 0, quantity: 0, note: 'Empty shelf', name: first.name, sku: first.sku },
+  ])
+  assert.equal(opened.native.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok')
+})
+
+test('does not report a rolled-back commit as saved', async (t) => {
+  const { native, repo, conn } = openDatabase()
+  t.after(() => native.close())
+  await repo.initialize()
+  await repo.createWorkspace({ name: 'Test Supplies', location: 'Aisle 3' })
+  const transaction = conn.withTransactionAsync
+  conn.withTransactionAsync = (task) =>
+    transaction(async () => {
+      await task()
+      throw new Error('Transaction aborted at commit')
+    })
+  await assert.rejects(repo.addProduct(first), /Transaction aborted at commit/)
+  assert.deepEqual(await repo.listProducts(), [])
 })
 
 test('upgrades a full v1 draft store and preserves archived, discarded and new drafts after restart', async (t) => {
@@ -278,12 +412,13 @@ test('failed aliases, missing products and observation storage faults roll back 
 test('bounds catalog and assignment admission and refuses an unknown schema version', async (t) => {
   const { native, repo } = await createFixture(t)
   native.exec(`
-    WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 1000)
+    WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 999)
     INSERT INTO product (sku, name, lookup_name) SELECT 'S-' || n, 'Test item', 'test item' FROM rows;
     WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 100)
     INSERT INTO assignment (id) SELECT n FROM rows;
   `)
-  await assert.rejects(repo.addProduct(first), /catalogLimit/)
+  assert.equal((await repo.addProduct(first)).value.id, 1000)
+  await assert.rejects(repo.addProduct(second), /catalogLimit/)
   await assert.rejects(repo.createAssignment([1]), /draftLimit/)
   await assert.rejects(
     repo.createAssignment(Array.from({ length: 1001 }, (_, index) => index + 1)),

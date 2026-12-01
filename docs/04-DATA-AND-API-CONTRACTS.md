@@ -4,14 +4,14 @@ The **connected API and canonical records are proposed**. The [architecture](03-
 
 ## Local repository
 
-The local repository implements workspace creation, item entry, lookup and count capture. Manual entry uses a name, case-insensitive SKU, exact barcode and explicit or unspecified format. When exact SKU/barcode search misses, the repository searches normalized item names. SQLite stores assignment order and preserves blank observations as NULL. There is one local workspace and location and one barcode per item. CSV, directory roles and local export remain proposed.
+The local repository implements workspace creation, item entry, lookup and count capture. Manual entry uses a name, case-insensitive SKU, exact barcode and explicit or unspecified format. When exact SKU/barcode search misses, the repository searches normalized item names and returns up to 20 results and an optional continuation keyed by case-insensitive SKU and product ID. SQLite stores assignment order and preserves blank observations as NULL. There is one local workspace and location and one barcode per item. CSV, directory roles and local export remain proposed.
 
 | Device draft operation | SQLite behavior |
 | --- | --- |
 | Initialize | Run v1 schema creation on a fresh store and apply the additive v2 migration. On an existing v1 store, add the status column with default `active`, the status/ID index and `user_version = 2` in one transaction. Keep existing assignment IDs, revisions, cursors and count lines. Reject unsupported schema versions |
 | Create or restore | Reject the transaction if it would leave more than 100 active drafts. Restoring preserves the cursor and observations |
 | Archive or discard | Update only the status and revision. Discard requires explicit confirmation in the UI and keeps a terminal, read-only history entry |
-| Save observation or cursor | Require current revision and active status. Update the resume position and any observation together. A quantity of 0 is counted, and NULL is untouched |
+| Save observation or cursor | Require current revision and active status. Update the resume position and any observation together. Return the committed revision and position plus normalized quantity and note for an observation. A quantity of 0 is counted, and NULL is untouched |
 | Read | List active drafts or page archived/discarded drafts by descending ID. Review shows the saved quantities and notes for any status |
 
 | Operation | Input and result |
@@ -19,7 +19,7 @@ The local repository implements workspace creation, item entry, lookup and count
 | `createLocalWorkspace` | Workspace and location names → durable local workspace and location IDs. Refuse an accidental duplicate setup |
 | `previewCatalogImport` | Versioned UTF-8 CSV or manual fields. Returns normalized proposed rows, visible line errors and duplicates. Stream bytes before buffering. Proposed limits are 1 MiB, 1,000 rows and 128 UTF-8 bytes per barcode |
 | `commitCatalogImport` | Reviewed preview ID, source hash and catalog revision. One transaction stores product, SKU and aliases. Any error or stale revision leaves the prior catalog intact |
-| `lookup` | Scope plus a lookup mode (`sku`, `barcode` or `name`) and bounded input. Returns an explicit miss, match or choices with source and as-of metadata. No stock fact in local-only mode |
+| `lookup` | Manual text or barcode with camera symbology. Exact choices take precedence. The name fallback returns a page and an optional continuation for the same query. Results describe device catalog items |
 | `createLocalAssignment` | Scope and selected SKU/bin pairs → stable assignment and line IDs. Each line starts uncounted, with no authoritative balance baseline |
 | `saveObservation` | Assignment ID, line ID, local revision, integer each including zero, and optional note (180 characters). One transaction updates quantity, note, revision and resume cursor |
 | `restoreAssignment` | Explicit assignment and scope. Returns saved cursor, revision, and all lines including uncounted rows |

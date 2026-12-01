@@ -53,19 +53,21 @@ export function Button({
   variant = 'primary',
   disabled,
   selected,
+  expanded,
 }: {
   label: string
   onPress: () => void
   variant?: 'primary' | 'secondary' | 'subtle'
   disabled?: boolean
   selected?: boolean
+  expanded?: boolean
 }) {
   const palette = usePalette()
   const primary = variant === 'primary'
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ disabled, selected }}
+      accessibilityState={{ disabled, selected, expanded }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [

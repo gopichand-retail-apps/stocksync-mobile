@@ -1,52 +1,75 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWindowDimensions, View } from 'react-native'
-import type { Product } from '../data/repository'
+import type { LookupCursor, LookupPage, Product } from '../data/repository'
 import { useWorkspace } from '../data/workspace'
-import type { CameraFormat, LookupIntent } from '../domain/inventory'
+import { type CameraFormat, InventoryError, type LookupIntent } from '../domain/inventory'
 import type { ScreenProps } from '../navigation'
-import { copy } from '../shared/content'
-import { useOperation } from '../shared/operation'
+import { copy, type MessageKey } from '../shared/content'
+import { PrivacyDetails } from '../shared/privacy-details'
 import { Button, Field, type FieldHandle, Heading, Label, layout, Notice, Page, Panel } from '../shared/ui'
 
 const { t } = copy
+
+interface SearchResults {
+  intent: LookupIntent
+  page: LookupPage
+  cursors: (LookupCursor | undefined)[]
+}
 
 export function ScanScreen({ navigation, route }: ScreenProps<'Scan'>) {
   const { workspace, repository } = useWorkspace()
   const input = useRef<FieldHandle>(null)
   const consumed = useRef<{ value: string; format: CameraFormat } | undefined>(undefined)
   const [value, setValue] = useState('')
-  const [matches, setMatches] = useState<Product[]>()
+  const [results, setResults] = useState<SearchResults>()
   const [product, setProduct] = useState<Product>()
   const { width, fontScale } = useWindowDimensions()
-  const op = useOperation()
-  const { run } = op
+  const request = useRef(0)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<MessageKey>()
   const capture = route.params?.capture
 
   const lookup = useCallback(
-    (intent: LookupIntent) => {
-      void run(async () => {
-        setMatches(undefined)
-        setProduct(undefined)
-        const found = await repository.lookup(intent)
-        setMatches(found)
-        if (found.length === 1) setProduct(found[0])
-      })
+    async (intent: LookupIntent, previousCursors?: SearchResults['cursors']) => {
+      const cursors = previousCursors ?? [undefined]
+      const current = ++request.current
+      setLoading(true)
+      setError(undefined)
+      setProduct(undefined)
+      if (!previousCursors) setResults(undefined)
+      try {
+        const page = await repository.lookup(intent, cursors.at(-1))
+        if (current !== request.current) return
+        setResults({ intent, page, cursors })
+        if (!previousCursors && page.items.length === 1 && !page.next) setProduct(page.items[0])
+      } catch (failure) {
+        if (current === request.current)
+          setError(failure instanceof InventoryError ? failure.code : 'failure')
+      } finally {
+        if (current === request.current) setLoading(false)
+      }
     },
-    [repository, run],
+    [repository],
   )
 
   useEffect(() => {
     if (!capture || consumed.current === capture) return
     consumed.current = capture
     setValue(capture.value)
-    lookup({ source: 'camera', ...capture })
+    void lookup({ source: 'camera', ...capture })
   }, [capture, lookup])
 
-  const reset = () => {
+  function changeValue(next: string) {
+    request.current += 1
+    setLoading(false)
     setProduct(undefined)
-    setMatches(undefined)
-    op.setError(undefined)
-    setValue('')
+    setResults(undefined)
+    setError(undefined)
+    setValue(next)
+  }
+
+  const reset = () => {
+    changeValue('')
     input.current?.focus()
   }
 
@@ -60,32 +83,23 @@ export function ScanScreen({ navigation, route }: ScreenProps<'Scan'>) {
               ref={input}
               label={t('searchField')}
               value={value}
-              editable={!op.busy}
-              onChangeText={setValue}
+              onChangeText={changeValue}
               maxLength={130}
               autoCorrect={false}
               autoCapitalize="none"
               returnKeyType="search"
               submitBehavior="submit"
-              invalid={op.error === 'invalidCode'}
-              onSubmitEditing={(event) => lookup({ source: 'manual', value: event.nativeEvent.text })}
+              invalid={error === 'invalidCode'}
+              onSubmitEditing={(event) => void lookup({ source: 'manual', value: event.nativeEvent.text })}
             />
             <View style={layout.row}>
               <View style={layout.stretch}>
-                <Button
-                  label={t(op.busy ? 'busy' : 'lookup')}
-                  disabled={op.busy}
-                  onPress={() => lookup({ source: 'manual', value })}
-                />
+                <Button label={t('lookup')} onPress={() => void lookup({ source: 'manual', value })} />
               </View>
-              <Button
-                label={t('camera')}
-                variant="secondary"
-                disabled={op.busy}
-                onPress={() => navigation.navigate('Camera')}
-              />
+              <Button label={t('camera')} variant="secondary" onPress={() => navigation.navigate('Camera')} />
             </View>
-            <Notice message={op.error} />
+            {loading && <Notice message="loading" />}
+            <Notice message={error} />
           </Panel>
           <View style={layout.row}>
             <View style={layout.stretch}>
@@ -100,11 +114,13 @@ export function ScanScreen({ navigation, route }: ScreenProps<'Scan'>) {
             </View>
           </View>
         </View>
-        {matches && (
+        {results && (
           <View style={layout.stretch}>
             <LookupResult
-              matches={matches}
+              results={results}
               product={product}
+              loading={loading}
+              lookup={lookup}
               select={setProduct}
               reset={reset}
               add={() => navigation.navigate('Catalog')}
@@ -115,19 +131,24 @@ export function ScanScreen({ navigation, route }: ScreenProps<'Scan'>) {
       <Label tone="muted" size={14}>
         {t('stockDisabled')}
       </Label>
+      <PrivacyDetails />
     </Page>
   )
 }
 
 function LookupResult({
-  matches,
+  results,
   product,
+  loading,
+  lookup,
   select,
   reset,
   add,
 }: {
-  matches: Product[]
+  results: SearchResults
   product?: Product
+  loading: boolean
+  lookup: (intent: LookupIntent, cursors: SearchResults['cursors']) => Promise<void>
   select: (product: Product) => void
   reset: () => void
   add: () => void
@@ -148,18 +169,42 @@ function LookupResult({
       </Panel>
     )
   }
+  const { page, intent, cursors } = results
+  const { items: matches, next } = page
+  const hasPrevious = cursors.length > 1
   return (
     <Panel>
       <Label heading strong>
         {t(matches.length ? 'matches' : 'noMatch')}
       </Label>
-      <Label tone="muted">{t(matches.length ? 'matchInfo' : 'noMatchInfo')}</Label>
+      <Label tone="muted">
+        {t(!matches.length ? 'noMatchInfo' : next || hasPrevious ? 'pagedMatches' : 'matchInfo')}
+      </Label>
+      <View style={layout.row}>
+        {hasPrevious && (
+          <Button
+            label={t('previousResults')}
+            variant="secondary"
+            disabled={loading}
+            onPress={() => void lookup(intent, cursors.slice(0, -1))}
+          />
+        )}
+        {next && (
+          <Button
+            label={t('nextResults')}
+            variant="secondary"
+            disabled={loading}
+            onPress={() => void lookup(intent, [...cursors, next])}
+          />
+        )}
+      </View>
       {matches.map((match) => (
         <Button
           key={match.id}
           label={t('matchChoice', { name: match.name, sku: match.sku })}
           variant="secondary"
           onPress={() => select(match)}
+          disabled={loading}
         />
       ))}
       {matches.length === 0 && <Button label={t('catalog')} variant="secondary" onPress={add} />}

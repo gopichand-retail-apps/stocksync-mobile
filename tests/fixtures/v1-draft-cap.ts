@@ -23,3 +23,16 @@ export function seedV1DraftCap(db: DatabaseSync) {
     COMMIT;
   `)
 }
+
+export function seedV1Review(db: DatabaseSync) {
+  seedV1DraftCap(db)
+  db.exec(`
+    BEGIN;
+    WITH RECURSIVE ids(id) AS (SELECT 2 UNION ALL SELECT id + 1 FROM ids WHERE id < 25)
+    INSERT INTO product (sku, name, lookup_name)
+      SELECT printf('BOLT-%02d', id), 'Test Bolt', 'test bolt' FROM ids;
+    INSERT INTO barcode_alias (product_id, value, format)
+      SELECT id, printf('BOLT-CODE-%02d', id), 'code128' FROM product WHERE id > 2;
+    COMMIT;
+  `)
+}

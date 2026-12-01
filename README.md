@@ -31,6 +31,8 @@ StockFlow is a native Android and iOS inventory workspace. Its first slice suppo
 
 The bundled, debug-signed preview targets Android 7+ on ARM64 and x86-64 and runs offline without Metro. APK files are not committed to this repository; build one locally with the [bundled preview steps](docs/RELEASE-EVIDENCE.md#local-preview-build-on-windows), then install it on an authorized test device with `adb -s <serial> install -r <path-to-apk>`. iOS native validation needs a Mac with Xcode. [Package verification](docs/RELEASE-EVIDENCE.md#november-26-local-preview-evidence)
 
+The Android offline store rehearsal uses its own package and signing key. The build steps, artifact verification and Play release requirements are in the [V7 release evidence](docs/RELEASE-EVIDENCE.md#v7-offline-android-rehearsal).
+
 ## Try the first workflow
 
 1. Create a workspace and location.
@@ -46,7 +48,7 @@ Use Node 24.15.0, npm 11.12.1 and the platform's native toolchain. Run `npm.cmd 
 
 ### Run on an Android emulator (Expo development client)
 
-With the preview variables (`STOCKFLOW_OFFLINE_PREVIEW`, `STOCKFLOW_BUNDLED_DEBUG`) unset, generate the native project, build a debug APK and start Metro:
+Unset `STOCKFLOW_OFFLINE_STORE`, `STOCKFLOW_OFFLINE_PREVIEW` and `STOCKFLOW_BUNDLED_DEBUG` for the development build. If switching profiles, regenerate the Expo Android directory with `npm.cmd run prebuild:android -- --clean` after preserving any local native edits. Build the debug APK and start Metro:
 
 ```powershell
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
