@@ -1,23 +1,39 @@
 import { useCallback, useState } from 'react'
+import { View } from 'react-native'
+import { DRAFT_HISTORY_PAGE_SIZE, type DraftStatus } from '../data/repository'
 import { useWorkspace } from '../data/workspace'
+import { MAX_DRAFTS } from '../domain/inventory'
 import type { ScreenProps } from '../navigation'
 import { copy } from '../shared/content'
 import { useFocusedData } from '../shared/focused-data'
 import { useOperation } from '../shared/operation'
-import { Button, Heading, Label, ListPage, Notice, Panel } from '../shared/ui'
+import { Button, Heading, Label, layout, ListPage, Notice, Panel } from '../shared/ui'
 
 const { t } = copy
+const views = {
+  active: 'activeDrafts',
+  archived: 'archivedDrafts',
+  discarded: 'discardedDrafts',
+} as const
+const statuses = ['active', 'archived', 'discarded'] as const
 
 export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
   const { workspace, repository } = useWorkspace()
+  const [status, setStatus] = useState<DraftStatus>('active')
+  const [before, setBefore] = useState<number>()
+  const active = status === 'active'
   const load = useCallback(
     async () => ({
-      counts: await repository.listCounts(),
-      products: await repository.listProducts(),
+      status,
+      before,
+      counts: await repository.listCounts(status, before),
+      products: active ? await repository.listProducts() : [],
     }),
-    [repository],
+    [repository, status, before, active],
   )
   const work = useFocusedData(load)
+  const data = work.data?.status === status && work.data.before === before ? work.data : undefined
+  const rows = active ? data?.counts : data?.counts.slice(0, DRAFT_HISTORY_PAGE_SIZE)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<number[]>([])
   const op = useOperation()
@@ -48,7 +64,7 @@ export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
             />
           </>
         }
-        data={work.data?.products ?? []}
+        data={data?.products ?? []}
         itemKey={(product) => String(product.id)}
         renderItem={({ item }) => (
           <Button
@@ -68,14 +84,30 @@ export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
   }
   return (
     <ListPage
+      key={`${status}-${before ?? 'latest'}`}
       workspace={workspace}
       header={
         <>
           <Heading title="workTitle" description="workInfo" />
+          <View style={layout.row}>
+            {statuses.map((value) => (
+              <Button
+                key={value}
+                label={t(views[value])}
+                variant="secondary"
+                selected={value === status}
+                onPress={() => {
+                  setStatus(value)
+                  setBefore(undefined)
+                }}
+              />
+            ))}
+          </View>
           {work.failed && <Button label={t('retry')} onPress={work.retry} />}
           <Notice message={work.failed ? 'failure' : undefined} />
-          {!work.data && !work.failed && <Label tone="muted">{t('loading')}</Label>}
-          {work.data && work.data.products.length > 0 && (
+          {!data && !work.failed && <Label tone="muted">{t('loading')}</Label>}
+          {active && data?.counts.length === MAX_DRAFTS && <Notice message="draftLimit" />}
+          {active && data && data.counts.length < MAX_DRAFTS && data.products.length > 0 && (
             <Button
               label={t('newCount')}
               onPress={() => {
@@ -85,13 +117,13 @@ export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
               }}
             />
           )}
-          {work.data?.counts.length === 0 && (
+          {active && data?.counts.length === 0 && (
             <Panel>
               <Label strong heading>
                 {t('workEmpty')}
               </Label>
               <Label tone="muted">{t('workEmptyInfo')}</Label>
-              {work.data?.products.length === 0 && (
+              {data.products.length === 0 && (
                 <Button
                   label={t('catalog')}
                   variant="secondary"
@@ -100,12 +132,31 @@ export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
               )}
             </Panel>
           )}
-          <Label tone="muted" size={14}>
-            {t('disabledReceiving')}
-          </Label>
+          {!active && rows?.length === 0 && <Label tone="muted">{t('historyEmpty')}</Label>}
+          {active && (
+            <Label tone="muted" size={14}>
+              {t('disabledReceiving')}
+            </Label>
+          )}
         </>
       }
-      data={work.data?.counts ?? []}
+      footer={
+        !active && (
+          <View style={layout.row}>
+            {before !== undefined && (
+              <Button label={t('newestDrafts')} variant="secondary" onPress={() => setBefore(undefined)} />
+            )}
+            {data && data.counts.length > DRAFT_HISTORY_PAGE_SIZE && (
+              <Button
+                label={t('olderDrafts')}
+                variant="secondary"
+                onPress={() => setBefore(data.counts[DRAFT_HISTORY_PAGE_SIZE - 1]?.id)}
+              />
+            )}
+          </View>
+        )
+      }
+      data={rows ?? []}
       itemKey={(summary) => String(summary.id)}
       renderItem={({ item }) => (
         <Panel>
@@ -113,11 +164,20 @@ export function WorkScreen({ navigation }: ScreenProps<'Work'>) {
             {t('countLabel', { id: item.id })}
           </Label>
           <Label tone="muted">{t('countProgress', { counted: item.counted, total: item.total })}</Label>
-          <Button
-            label={t('resume')}
-            variant="secondary"
-            onPress={() => navigation.navigate('Count', { id: item.id })}
-          />
+          <View style={layout.row}>
+            {active && (
+              <Button
+                label={t('resume')}
+                variant="secondary"
+                onPress={() => navigation.navigate('Count', { id: item.id })}
+              />
+            )}
+            <Button
+              label={t(active ? 'review' : 'viewDraft')}
+              variant="subtle"
+              onPress={() => navigation.navigate('Count', { id: item.id, review: true })}
+            />
+          </View>
         </Panel>
       )}
     />

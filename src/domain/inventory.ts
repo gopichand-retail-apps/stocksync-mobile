@@ -42,7 +42,7 @@ export interface CatalogInput {
 export const MAX_QUANTITY = 100_000
 export const MAX_CATALOG_ITEMS = 1_000
 export const MAX_DRAFTS = 100
-export const MAX_MATCHES = 20
+export const LOOKUP_PAGE_SIZE = 20
 export const MAX_NOTE_LENGTH = 180
 
 export function validateName(input: string): string {

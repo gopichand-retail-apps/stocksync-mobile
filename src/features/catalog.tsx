@@ -12,8 +12,8 @@ import {
   type FieldHandle,
   Heading,
   Label,
-  layout,
   ListPage,
+  layout,
   Notice,
   Panel,
 } from '../shared/ui'
@@ -26,7 +26,7 @@ export function CatalogScreen() {
   const load = useCallback(() => repository.listProducts(), [repository])
   const catalog = useFocusedData(load)
   const [editor, setEditor] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState<Product>()
 
   return (
     <ListPage
@@ -34,28 +34,35 @@ export function CatalogScreen() {
       header={
         <>
           <Heading title="catalogTitle" />
-          {catalog.failed && <Button label={t('retry')} onPress={catalog.retry} />}
-          <Notice message={catalog.failed ? 'failure' : undefined} />
           <Notice message={saved ? 'itemSaved' : undefined} kind="success" />
+          <Notice message={catalog.failed ? 'catalogRefreshFailed' : undefined} />
+          {catalog.failed && <Button label={t('refreshCatalog')} onPress={catalog.retry} />}
           {editor ? (
             <ItemForm
               cancel={() => setEditor(false)}
-              saved={(items) => {
-                catalog.setData(items)
+              saved={(item) => {
+                catalog.setData((items) =>
+                  [...(items ?? []).filter((previous) => previous.id !== item.id), item].sort((a, b) => {
+                    const left = a.sku.toLowerCase()
+                    const right = b.sku.toLowerCase()
+                    return left < right ? -1 : Number(left > right)
+                  }),
+                )
                 setEditor(false)
-                setSaved(true)
+                setSaved(item)
+                catalog.retry()
               }}
             />
           ) : (
             <Button
               label={t('addItem')}
               onPress={() => {
-                setSaved(false)
+                setSaved(undefined)
                 setEditor(true)
               }}
             />
           )}
-          {!catalog.failed && catalog.data?.length === 0 && !editor && (
+          {!catalog.failed && catalog.data?.length === 0 && !editor && !saved && (
             <Panel>
               <Label heading strong>
                 {t('catalogEmpty')}
@@ -84,7 +91,7 @@ export function CatalogScreen() {
   )
 }
 
-function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Product[]) => void }) {
+function ItemForm({ cancel, saved }: { cancel: () => void; saved: (product: Product) => void }) {
   const { repository } = useWorkspace()
   const [name, setName] = useState('')
   const [sku, setSku] = useState('')
@@ -96,11 +103,12 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
     barcode: useRef<FieldHandle>(null),
   }
   const op = useOperation()
+  const locked = op.busy || op.checkingWrite
 
   function save() {
     void op.run(async () => {
       try {
-        await repository.addProduct({ name, sku, barcode, format })
+        op.accept(await repository.addProduct({ name, sku, barcode, format }), saved)
       } catch (error) {
         if (error instanceof InventoryError) {
           if (error.code === 'nameRequired') references.name.current?.focus()
@@ -110,7 +118,6 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
         }
         throw error
       }
-      saved(await repository.listProducts())
     })
   }
 
@@ -119,11 +126,13 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
       <Label size={20} heading strong>
         {t('addItem')}
       </Label>
+      <Label tone="muted">{t('catalogEntryPolicy')}</Label>
       <Field
         ref={references.name}
         label={t('productName')}
         value={name}
         onChangeText={setName}
+        editable={!locked}
         maxLength={64}
         invalid={op.error === 'nameRequired'}
       />
@@ -132,6 +141,7 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
         label={t('sku')}
         value={sku}
         onChangeText={setSku}
+        editable={!locked}
         maxLength={64}
         autoCorrect={false}
         autoCapitalize="none"
@@ -142,6 +152,7 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
         label={t('barcode')}
         value={barcode}
         onChangeText={setBarcode}
+        editable={!locked}
         maxLength={129}
         autoCorrect={false}
         autoCapitalize="none"
@@ -157,13 +168,18 @@ function ItemForm({ cancel, saved }: { cancel: () => void; saved: (products: Pro
             label={t(option === 'unspecified' ? 'generic' : option)}
             variant="secondary"
             selected={format === option}
+            disabled={locked}
             onPress={() => setFormat(option)}
           />
         ))}
       </View>
-      <Notice message={op.error} />
-      <Button label={t(op.busy ? 'busy' : 'saveItem')} onPress={save} disabled={op.busy} />
-      <Button label={t('cancel')} variant="subtle" onPress={cancel} disabled={op.busy} />
+      <Notice message={op.checkingWrite ? 'unconfirmedWrite' : op.error} />
+      {op.checkingWrite ? (
+        <Button label={t('checkSave')} onPress={op.retryCheck} disabled={op.busy} />
+      ) : (
+        <Button label={t(op.busy ? 'busy' : 'saveItem')} onPress={save} disabled={op.busy} />
+      )}
+      <Button label={t('cancel')} variant="subtle" onPress={cancel} disabled={locked} />
     </Panel>
   )
 }

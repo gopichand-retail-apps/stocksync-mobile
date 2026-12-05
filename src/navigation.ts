@@ -6,7 +6,7 @@ export type Routes = {
   Camera: undefined
   Catalog: undefined
   Work: undefined
-  Count: { id: number }
+  Count: { id: number; review?: boolean }
 }
 
 export type ScreenProps<K extends keyof Routes> = NativeStackScreenProps<Routes, K>
