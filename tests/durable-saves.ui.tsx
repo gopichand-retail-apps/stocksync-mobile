@@ -209,6 +209,44 @@ test('count keeps zero and its saved revision visible through a read failure', a
   expect(write).toHaveBeenCalledTimes(3)
 })
 
+test('review verifies an uncertain archive without resubmitting or losing the annotation', async () => {
+  const repo = repository()
+  const draft: Assignment = {
+    id: 42,
+    cursor: 1,
+    revision: 3,
+    status: 'active',
+    lines: [
+      { position: 0, name: 'Test Bolt', sku: 'BOLT-01', quantity: 0, note: 'Empty shelf' },
+      { position: 1, name: 'Test Nut', sku: 'NUT-01', quantity: null, note: '' },
+    ],
+  }
+  jest.spyOn(repo, 'getAssignment').mockResolvedValue(draft)
+  const verify = jest.fn().mockRejectedValueOnce(new Error('Read unavailable')).mockResolvedValueOnce(true)
+  const changeStatus = jest.spyOn(repo, 'changeDraftStatus').mockResolvedValue({
+    value: { status: 'archived', revision: 4 },
+    verify,
+  })
+  const navigation = {} as ScreenProps<'Count'>['navigation']
+  const route: ScreenProps<'Count'>['route'] = {
+    key: 'count',
+    name: 'Count',
+    params: { id: 42, review: true },
+  }
+  await show(repo, <CountScreen navigation={navigation} route={route} />)
+  await press('Archive draft')
+  expect(screen.getByRole('button', { name: 'Archive draft' })).toBeDisabled()
+  await press('Check saved status')
+  expect(screen.queryByRole('button', { name: 'Restore draft' })).toBeNull()
+  await press('Check saved status')
+  expect(screen.getByRole('button', { name: 'Restore draft' })).toBeOnTheScreen()
+  expect(screen.getByText('0 each')).toBeOnTheScreen()
+  expect(screen.getByText('Empty shelf')).toBeOnTheScreen()
+  expect(screen.getByText('Uncounted')).toBeOnTheScreen()
+  expect(changeStatus).toHaveBeenCalledWith(draft, 'archived')
+  expect(changeStatus).toHaveBeenCalledTimes(1)
+})
+
 test('scan browses name pages and selects the twenty-fifth match without an exact code', async () => {
   const repo = repository()
   const items = Array.from({ length: 25 }, (_, index) => ({

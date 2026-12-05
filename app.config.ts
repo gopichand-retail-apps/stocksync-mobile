@@ -1,5 +1,6 @@
 import type { ExpoConfig } from 'expo/config'
 import manifest from './package.json'
+import { readConnectedProfile } from './src/connected/profile.ts'
 import model from './public/stockflow.model.json'
 
 const preview = process.env.STOCKFLOW_OFFLINE_PREVIEW === '1'
@@ -22,6 +23,7 @@ function readStoreProfile() {
   if (
     !packageId ||
     !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(packageId) ||
+    packageId.endsWith('.connected') ||
     (mode === 'release' && packageId.startsWith('com.localportfolio.'))
   ) {
     throw new Error('Set STOCKFLOW_STORE_PACKAGE to the owner-approved permanent Android package.')
@@ -43,16 +45,32 @@ function readStoreProfile() {
 }
 
 const store = readStoreProfile()
+const connectedMode = process.env.STOCKFLOW_CONNECTED
+if (
+  connectedMode &&
+  (connectedMode !== '1' || preview || store || process.env.STOCKFLOW_BUNDLED_DEBUG === '1')
+) {
+  throw new Error('The connected profile requires STOCKFLOW_CONNECTED=1 and no offline build flags.')
+}
+const connected = connectedMode
+  ? readConnectedProfile({
+      packageId: process.env.STOCKFLOW_CONNECTED_PACKAGE,
+      authOrigin: process.env.STOCKFLOW_AUTH_ORIGIN,
+      publishableKey: process.env.STOCKFLOW_AUTH_PUBLISHABLE_KEY,
+      providers: process.env.STOCKFLOW_AUTH_PROVIDERS?.split(',').map((provider: string) => provider.trim()),
+    })
+  : undefined
 
 const config: ExpoConfig = {
-  name: copy.appName,
+  name: connected ? 'StockFlow Connected' : copy.appName,
+  ...(connected ? { scheme: connected.packageId, extra: { connected } } : {}),
   slug: 'stockflow',
   version: manifest.version,
   userInterfaceStyle: 'automatic',
   updates: { enabled: false },
   icon: './assets/stockflow-icon.png',
   android: {
-    package: store?.packageId ?? developmentId,
+    package: connected?.packageId ?? store?.packageId ?? developmentId,
     versionCode: store?.versionCode ?? 1,
     allowBackup: false,
     softwareKeyboardLayoutMode: 'resize',
@@ -66,6 +84,9 @@ const config: ExpoConfig = {
       'android.permission.WRITE_EXTERNAL_STORAGE',
       'android.permission.SYSTEM_ALERT_WINDOW',
       'android.permission.VIBRATE',
+      'android.permission.USE_BIOMETRIC',
+      'android.permission.USE_FINGERPRINT',
+      'com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE',
       ...(preview || store
         ? [
             'android.permission.INTERNET',
@@ -76,7 +97,7 @@ const config: ExpoConfig = {
     ],
   },
   ios: {
-    bundleIdentifier: developmentId,
+    bundleIdentifier: connected?.packageId ?? developmentId,
     supportsTablet: true,
     buildNumber: '1',
   },
@@ -93,7 +114,10 @@ const config: ExpoConfig = {
     ],
     [
       './tools/with-stockflow-privacy.cjs',
-      { offline: Boolean(preview || store), removeCodeScannerPreload: Boolean(store) },
+      {
+        offline: Boolean(preview || store || connected),
+        removeCodeScannerPreload: Boolean(store || connected),
+      },
     ],
     ...(store ? ([['expo-dev-client', { addGeneratedScheme: false }]] satisfies ExpoConfig['plugins']) : []),
     ['./tools/with-android-store.cjs', store ?? {}],

@@ -188,6 +188,7 @@ test('reconciles lost commit acknowledgments by identity and survives reopening 
   const { repo, conn } = opened
   await repo.initialize()
   await repo.createWorkspace({ name: 'Test Supplies', location: 'Aisle 3' })
+  const label = { ...first, barcode: '00042', format: 'code128' } as const
   const transaction = conn.withTransactionAsync
   const read = conn.getFirstAsync
   let loseAck = false
@@ -200,14 +201,18 @@ test('reconciles lost commit acknowledgments by identity and survives reopening 
     }
   }
   conn.getFirstAsync = async <T>(sql: string, ...params: SqlValue[]) => {
-    if (failCheck && sql.includes('a.revision = ?')) throw new Error('Verification read unavailable')
+    if (
+      (failCheck && sql.includes('a.revision = ?')) ||
+      (failCheck && sql.includes('SELECT 1 FROM assignment WHERE id'))
+    )
+      throw new Error('Verification read unavailable')
     return read<T>(sql, ...params)
   }
 
   loseAck = true
-  const saved = await repo.addProduct(first)
-  assert.deepEqual(saved, { value: { ...first, id: 1 } })
-  await assert.rejects(repo.addProduct(first), /duplicateSku/)
+  const saved = await repo.addProduct(label)
+  assert.deepEqual(saved, { value: { ...label, id: 1 } })
+  await assert.rejects(repo.addProduct(label), /duplicateSku/)
   const catalogRead = conn.getAllAsync
   conn.getAllAsync = async () => {
     throw new Error('Catalog refresh unavailable')
@@ -215,7 +220,10 @@ test('reconciles lost commit acknowledgments by identity and survives reopening 
   await assert.rejects(repo.listProducts(), /Catalog refresh unavailable/)
   conn.getAllAsync = catalogRead
   assert.deepEqual(await repo.listProducts(), [saved.value])
-  const id = await repo.createAssignment([saved.value.id])
+  const another = await repo.addProduct(second)
+  const found = await repo.lookup({ source: 'camera', value: '00042', format: 'code128' })
+  assert.deepEqual(found.items, [saved.value])
+  const id = await repo.createAssignment([saved.value.id, another.value.id])
   loseAck = true
   failCheck = true
   const observation = await repo.saveObservation({
@@ -235,15 +243,28 @@ test('reconciles lost commit acknowledgments by identity and survives reopening 
   }
   await assert.rejects(repo.getAssignment(id), /Count refresh unavailable/)
   conn.getAllAsync = catalogRead
+  loseAck = true
+  failCheck = true
+  const archive = await repo.changeDraftStatus({ id, revision: 2, status: 'active' }, 'archived')
+  assert.deepEqual(archive.value, { status: 'archived', revision: 3 })
+  assert.ok(archive.verify)
+  await assert.rejects(archive.verify(), /Verification read unavailable/)
+  failCheck = false
+  assert.equal(await archive.verify(), true)
 
   opened.native.close()
   opened = openDatabase(path)
   await opened.repo.initialize()
-  assert.deepEqual(await opened.repo.listProducts(), [saved.value])
+  assert.deepEqual(await opened.repo.listProducts(), [saved.value, another.value])
+  assert.deepEqual(await opened.repo.listCounts('archived'), [{ id, counted: 1, total: 2 }])
   const draft = await opened.repo.getAssignment(id)
-  assert.equal(draft.revision, 2)
+  assert.equal(draft.revision, 3)
+  assert.equal(draft.id, id)
+  assert.equal(draft.cursor, 0)
+  assert.equal(draft.status, 'archived')
   assert.deepEqual(draft.lines, [
-    { position: 0, quantity: 0, note: 'Empty shelf', name: first.name, sku: first.sku },
+    { position: 0, quantity: 0, note: 'Empty shelf', name: label.name, sku: label.sku },
+    { position: 1, quantity: null, note: '', name: second.name, sku: second.sku },
   ])
   assert.equal(opened.native.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok')
 })
@@ -417,8 +438,22 @@ test('bounds catalog and assignment admission and refuses an unknown schema vers
     WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 100)
     INSERT INTO assignment (id) SELECT n FROM rows;
   `)
-  assert.equal((await repo.addProduct(first)).value.id, 1000)
+  const last = (await repo.addProduct(first)).value
+  assert.equal(last.id, 1000)
+  native.exec("UPDATE assignment SET status = 'archived' WHERE id = 100")
+  const historicId = await repo.createAssignment([last.id])
+  await repo.changeDraftStatus({ id: historicId, revision: 1, status: 'active' }, 'archived')
   await assert.rejects(repo.addProduct(second), /catalogLimit/)
+  assert.deepEqual((await repo.lookup({ source: 'manual', value: first.barcode })).items, [last])
+  assert.deepEqual((await repo.getAssignment(historicId)).lines[0], {
+    position: 0,
+    sku: first.sku,
+    name: first.name,
+    quantity: null,
+    note: '',
+  })
+  assert.equal(native.prepare('SELECT count(*) AS total FROM product').get()?.total, 1000)
+  native.exec("UPDATE assignment SET status = 'active' WHERE id = 100")
   await assert.rejects(repo.createAssignment([1]), /draftLimit/)
   await assert.rejects(
     repo.createAssignment(Array.from({ length: 1001 }, (_, index) => index + 1)),

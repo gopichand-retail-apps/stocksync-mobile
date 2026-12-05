@@ -322,3 +322,87 @@ At Android font scale 2.0, the disclosure opened and scrolled to the Android ret
 | Production | Owner approval follows the test-track report, privacy and Data safety sign-off, content rating, audience selection, screenshots, support ownership and an explicit decision to offer the bounded offline edition. For operational records, agree on data-loss tolerance and test an approved backup/restore workflow before adoption |
 
 Start with synthetic internal testing, then run the closed test if Play Console requires it. Preserve the signed artifact and monitored version. Halt promotion on data discrepancies, failed scans, startup crashes or worsening ANRs. Keep affected installations intact and issue a higher-version forward fix after reconciling a copy of the synthetic fixture. An older app that supports only schema v1 cannot read a schema v2 database.
+
+
+## December 4–5 count recovery and connected-profile verification
+
+| Source | Revision and environment |
+| --- | --- |
+| StockFlow | Reviewed `1a6a18eff6c3111f5b04cfc83f576d6cd0d26f11` as the parent of the uncommitted implementation on `stockflow/count-recovery-and-connected-profile`. Fetched main `70de7d9148de2fc134d28ca21d6d92d744e9b46f` and verified it was already an ancestor |
+| StockSync | Read the v1 OpenAPI and owning source at `b3312d4edb819c597be5a355ac0fc9aaf091e797`. OpenAPI version 1.0.0, prefix `/api/v1`, synthetic session auth and embedded PGlite adapter |
+| Test host | Windows PowerShell, workspace Node 24.15.0 and npm 11.12.1. Node’s native SQLite engine used isolated temporary files. PostgreSQL 18.4 used a fresh task-owned cluster on `127.0.0.1:55428`. Native build toolchain uses Microsoft JDK 17.0.19 |
+
+From the StockFlow root:
+
+```powershell
+$env:Path = "$(Resolve-Path '../../.tools/node-v24.15.0-win-x64');$env:Path"
+npm.cmd test
+npm.cmd run test:ui
+npm.cmd run typecheck
+npm.cmd run lint
+npm.cmd run format:check
+npm.cmd run check:content
+npm.cmd run coverage
+git diff --check
+```
+
+| Invariant and smallest counterexample | Fault point and independent result |
+| --- | --- |
+| A leading-zero label names the correct item. Explicit zero and untouched remain distinct | Synthetic Code 128 `00042` identifies Test Bolt. Review displays **0 each**, **Empty shelf** and the separate **Uncounted** second row. The native SQLite test closes and reopens the database after failing a post-save refresh. It reads the same assignment ID, position, annotation, exact quantities and immutable item references with passing SQLite integrity checks |
+| A lifecycle change survives ambiguity without a duplicate command | At baseline the file-backed test failed with `Lost commit acknowledgment` after archive committed. Now the verification checks original ID, revision and destination status. A failed verification read offers **Check saved status**. The screen test observes one archive write, two read-only checks and a visible archived summary. The reopened file has exactly one archived assignment, revision 3, one observed row of two and the saved note |
+| Item 1,000 is admitted and item 1,001 leaves history recoverable | Seed 999 items, add item 1,000 and place it in an archived draft. The next valid addition reports `catalogLimit`. Exact lookup, the archived draft’s joined SKU/name and a storage count of 1,000 prove no identity loss. The existing v1 upgrade test preserves 100 legacy assignments and 200 lines |
+| A late or denied inventory observation cannot supersede a fresher one | The consumer fixture saw source version 4 with 7 on hand, 2 reserved and 5 available at A, then explicit zero at version 5. Older responses, incompatible units, unmapped identifiers, unavailable responses, B-only rows and authorization denial yielded distinct safe result states. Revocation/denial drops the old projection and latches until a verified new scope |
+| Connected identity returns only issuer session state to the UI | Tests exercise exact callback and S256 exchange for Google, Azure, Apple and Facebook, cancellation, malformed callbacks, unconfigured providers, `signup_disabled` behavior, rotated refresh, expired grant and offline local logout. Fixtures assert the token/callback exchange and secure-store interface. Real issuer enrollment and grant revocation still need an owner-authorized test |
+
+**Gate results.** `npm.cmd test` passed 25 tests. `npm.cmd run test:ui` passed 12 screen tests. The setup suite initially exceeded its 5-second deadline during the first render on this host. The test now uses the existing durable UI suite’s 20-second budget. The default PATH resolved Node 22.13.1 and failed to load TypeScript directly, so verification used the pinned workspace Node. Typecheck, lint, format, locale content and diff checks passed. Coverage over the existing repository/domain gate was 100% lines, 99.30% branches and 100% functions. The connected fixtures execute under the regular suite. This coverage gate measures the repository and domain only. Expo public configuration with synthetic issuer settings selected the separate native package/scheme and four providers. Preview introspection selected the dev package and blocked network permissions. Connected introspection selected its own native URL scheme and disabled cleartext. The task-owned development server returned `packager-status:running` on `127.0.0.1:5764/status` after `npm.cmd start -- --max-workers 1`. The server was stopped after that check. The docs check rendered Markdown, validated 71 local links and image references, decoded all four captures and parsed three Mermaid diagrams. The lookup, save and archive captures come from the rebuilt preview. The large-type capture retains the earlier synthetic Android witness.
+
+### Isolated PostgreSQL qualification
+
+The approved scope here was schema and recovery verification against a fresh task-owned cluster. The consumer has no PostgreSQL driver or direct database access. The test imported the unmodified producer migration from Git, copied synthetic rows in a repeatable-read snapshot, and restored them into a clean database. Run the harness with Python 3.13, psycopg[binary] 3.3.2 and portable PostgreSQL 18.4 binaries. The rehearsal used the Windows x64 package `@embedded-postgres/windows-x64@18.4.0-beta.17`, archive SHA-256 `21fc0b0fbf2d7aebbf0472cdab2f6741b39b8156a477daef7dbc52becdb7c6ba`. This package and Python client lived under ignored `.local/connected-postgres`.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path '.local/connected-postgres/client').Path
+python -u tools/verify-postgres-recovery.py `
+  --bin .local/connected-postgres/package/native/bin `
+  --producer '../../StockSync/stocksync-backend' `
+  --revision b3312d4edb819c597be5a355ac0fc9aaf091e797 `
+  --workspace .local/connected-postgres/rehearsal-02 --port 55428
+```
+
+Choose a fresh workspace and a free loopback port for each run. The December run used `rehearsal-01`. The extracted SQL SHA-256 was `495376602f5d94cd88dfaac782389a14f19cd8d62dbd4850c6c829e71957675f`. The synthetic source had two locations, one operator, one item, one balance and two movements. A preexisting replay record referenced the receipt movement. All ten tables matched by row count and row-content digest. A second reader independently reconciled 7 on hand, 2 reserved, revision 4, the signed ledger sum of 7 and the receipt movement ID. Restore and reconciliation took 0.775 seconds with no missing seeded records. Two separate connections held different transaction-local scope values concurrently. The A connection saw A, the B connection saw no A row, and the A connection lost scope when its transaction ended. The harness stopped the task-owned cluster after verification. Production grant schema, live TLS/pool behavior and Neon backup/cutover remain owned by StockSync.
+
+### Android rehearsal and packaging
+
+The existing code-3 test-key rehearsal was independently audited using `python -u .local/v7/privacy/audit.py`. It matched the artifact digests in the November 30 evidence. On a dedicated x86-64 API 35 emulator named `StockFlow_API35` (`emulator-5636`, separate ADB port `5058`), the installed base APK matched `02b4bcab03cab5994db8607aefb408f4b249eaffae6cc563df811b0908489c62`. With airplane mode on and Wi-Fi off, the operator created a workspace and catalog, denied camera access, entered `00042` with Android Enter, and saved **0 each** with **Empty shelf**. Force-stop and relaunch returned to the saved next item and showed the preceding observation in Review. Archive retained the zero, note and uncounted row. Evidence is in `.local/dec04-android-witness/release-v3`. The first two attempts were interrupted by a system overlay and keyboard focus lag. The successful rerun waited for each field value and dismissed the keyboard before moving on.
+
+The rebuilt offline preview is `.local/artifacts/StockFlow-Dec05-Offline-Preview-x86_64.apk` (72,169,933 bytes, SHA-256 `7c5059dffc54d67e2125662b82d3bdec8e342c36aacd2599a834004ea1389a39`). It uses `com.localportfolio.stockflow.dev`, version 0.1.0, code 1, minimum API 24 and target API 36. The existing Android debug certificate has SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`. This is an x86-64 preview artifact for emulator testing.
+
+The first manifest audit exposed unused biometrics and install-referrer permissions declared by native dependencies. The final configuration blocks them. `aapt dump badging`, `aapt dump permissions` and `aapt dump xmltree <apk> AndroidManifest.xml` confirmed that the rebuilt offline preview requests Camera and the app-scoped receiver permission, with backup, transfer, cleartext and network access disabled. `apksigner verify --verbose --print-certs` and `zipalign -c -P 16 4` passed. The package embeds its JavaScript bundle and all 23 x86-64 libraries passed static 16 KB ELF segment alignment.
+
+The packaging inputs matched the checkout in `.local/dec04-preview-source`. Expo prebuild's image step took too long in the scratch copy. The final build reused the existing generated bundled-preview Android sources and applied the current `android.blockedPermissions` using Expo config plugins' `AndroidConfig.Permissions.addBlockedPermissions`. The first Gradle attempt needed the public Android Maven dependencies for the new Expo libraries. A later Windows PowerShell wrapper aborted on a compiler note sent to stderr. The verified retry separated stdout and stderr and used the Gradle exit code. With `STOCKFLOW_OFFLINE_PREVIEW=1`, `STOCKFLOW_BUNDLED_DEBUG=1`, JDK 17.0.19 and Gradle 9.4.1, it ran from the scratch Android directory:
+
+```powershell
+$stockFlowInit = (Resolve-Path '../tools/windows-cmake.init.gradle').Path
+.\gradlew.bat -I "$stockFlowInit" --console=plain --offline --max-workers=1 '-PreactNativeArchitectures=x86_64' :app:assembleDebug
+```
+
+The offline walkthrough ran on the preceding preview (SHA-256 `7b9685319d272928d3043d13794e6ee7f9ef57927b91ebfd310531c4d18a9bce`) on the dedicated API 35 emulator with 4 KiB pages. Its installed base APK matched that build. The operator entered two synthetic Code 128 labels while in airplane mode. After denying Camera, Android Enter submitted `00042` and showed Test Bolt and SKU BOLT-01. **Save observation** displayed success for zero and **Empty shelf**. After moving forward, force-stop and relaunch resumed Test Nut as **Uncounted**. Review and archive displayed the original fields. The independent read used an app-private database copy taken with the app stopped and opened with Python SQLite. It verified assignment ID 1, revision 4, cursor 1, archived status, Test Bolt at integer zero with its note, and Test Nut at SQL NULL. `PRAGMA integrity_check` returned `ok`. Evidence and the command harness are under `.local/dec04-android-witness`.
+
+```powershell
+python -u .local/dec04-android-witness/check.py .local/artifacts/StockFlow-Dec05-Offline-Preview-x86_64.apk
+```
+
+The follow-up on that installation restored the draft to its saved cursor, cancelled a discard, then confirmed discard and reopened the same read-only draft after another restart. With camera permission allowed, the emulator’s virtual-camera startup timed out twice. In the app, **Enter code manually** returned to lookup. Physical camera decoding and keyboard wedge hardware remain field checks.
+
+The final package corrects the Arabic sign-in text after a Windows text-pipe encoding issue. The locale regression checks read the correct Arabic script. Gradle marked the original bundle up to date after the JSON-only change. Running `:app:createBundleDebugJsAndAssets --rerun :app:assembleDebug` explicitly regenerated it, and the Metro source map contained the corrected content. The final package used the same signature and version code. `adb -P 5058 -s emulator-5636 install -r <apk>` preserved the fixture, and the installed hash matched the final artifact. Read-only history again showed **0 each**, **Empty shelf** and **Uncounted**. The two SQLite copies before and after reinstall matched all rows, including assignment 1 at revision 6 and cursor 1. The independent read included the SQLite WAL and shared-memory companion files where present.
+
+### External gates and rollout
+
+| Environment | Status and acceptance owner |
+| --- | --- |
+| Local integration | Offline count and restore assertions pass with synthetic records. Connected POST controls and live inventory reads remain gated. StockSync owns the required versioned scope, receiving-line, separate count review and durable replay contracts. The 5 → receive 2 → retained 3 lost-reply journey remains pending until the owner contract can be exercised with two authorized readers |
+| Hosted staging | Unconfigured. Identity operator and TeamFlow must verify pre-enrollment and stable workforce mapping. StockSync must bring one authorized HTTPS API and prove token checks, current grants, uniform denial/revoked replay, migration/rollback on an isolated copy and verified $0 capacity. Provider fixtures establish client behavior only |
+| Play test track | Owner-controlled. Confirm permanent package, version, signing lineage and track access. On a physical ARM64 device test genuine camera labels, configured keyboard wedge Enter suffix, any vendor intent path, permission denial, TalkBack, upgrade/recovery, airplane mode, or each configured OAuth callback for a separately approved connected build |
+| Production | Hold rollout until operational ownership, policy and support links, data-loss and restore objectives and distribution approvals are signed off. After posting is introduced, start with a scoped pilot and stop on discrepancy, revocation failure or unexplained movement. Use an authorized forward fix or reconciled replay under the original operation IDs |
+
+[Producer prerequisites, capacity and cutover plan](03-ARCHITECTURE.md#connected-profile-and-producer-gates)

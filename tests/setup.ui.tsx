@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { Setup } from '../src/features/setup'
 
+jest.setTimeout(20_000)
+
 const metrics = {
   frame: { x: 0, y: 0, width: 320, height: 700 },
   insets: { left: 0, right: 0, top: 0, bottom: 0 },

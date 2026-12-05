@@ -266,19 +266,32 @@ export class StockFlowRepository {
   changeDraftStatus(
     { id, revision, status: previous }: Pick<Assignment, 'id' | 'revision' | 'status'>,
     status: DraftStatus,
-  ): Promise<void> {
-    return this.database.write(async (db) => {
-      if (previous === 'discarded' || previous === status) throw new InventoryError('stale')
-      const result = await db.runAsync(
-        'UPDATE assignment SET status = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND status = ?',
-        status,
-        id,
-        revision,
-        previous,
-      )
-      if (result.changes !== 1) throw new InventoryError('stale')
-      if (status === 'active') await enforceActiveDraftLimit(db)
-    })
+  ): Promise<WriteReceipt<Pick<Assignment, 'status' | 'revision'>>> {
+    const value = { status, revision: revision + 1 }
+    return this.database.writeWithReceipt(
+      async (db) => {
+        if (previous === 'discarded' || previous === status) throw new InventoryError('stale')
+        const result = await db.runAsync(
+          'UPDATE assignment SET status = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND status = ?',
+          status,
+          id,
+          revision,
+          previous,
+        )
+        if (result.changes !== 1) throw new InventoryError('stale')
+        if (status === 'active') await enforceActiveDraftLimit(db)
+        return value
+      },
+      async (db) =>
+        Boolean(
+          await db.getFirstAsync(
+            'SELECT 1 FROM assignment WHERE id = ? AND revision = ? AND status = ?',
+            id,
+            value.revision,
+            status,
+          ),
+        ),
+    )
   }
 
   private updateCount<T extends Partial<Pick<Observation, 'quantity' | 'note'>>>(

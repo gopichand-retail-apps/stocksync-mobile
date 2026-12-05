@@ -47,12 +47,15 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
     const archived = assignment.status === 'archived'
     const statusMessage = active ? 'reviewInfo' : archived ? 'archivedInfo' : 'discardedInfo'
     const draft = assignment
+    const locked = lifecycle.busy || lifecycle.checkingWrite
 
     function changeStatus(status: DraftStatus) {
       void lifecycle.run(async () => {
-        await repository.changeDraftStatus(draft, status)
-        count.setData({ ...draft, status, revision: draft.revision + 1 })
-        if (status === 'active') setReview(false)
+        const receipt = await repository.changeDraftStatus(draft, status)
+        lifecycle.accept(receipt, (confirmed) => {
+          count.setData({ ...draft, ...confirmed })
+          if (confirmed.status === 'active') setReview(false)
+        })
       })
     }
 
@@ -69,7 +72,10 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
         header={
           <>
             <Heading title="reviewTitle" description={statusMessage} />
-            <Notice message={lifecycle.error} />
+            <Notice message={lifecycle.checkingWrite ? 'unconfirmedWrite' : lifecycle.error} />
+            {lifecycle.checkingWrite && (
+              <Button label={t('checkSave')} onPress={lifecycle.retryCheck} disabled={lifecycle.busy} />
+            )}
             {count.failed && <CountRefresh retry={count.retry} />}
             {lifecycle.error === 'stale' && (
               <Button
@@ -84,29 +90,20 @@ export function CountScreen({ route, navigation }: ScreenProps<'Count'>) {
             <View style={layout.row}>
               {active && (
                 <>
-                  <Button label={t('resume')} onPress={() => setReview(false)} disabled={lifecycle.busy} />
+                  <Button label={t('resume')} onPress={() => setReview(false)} disabled={locked} />
                   <Button
                     label={t('archiveDraft')}
                     variant="secondary"
                     onPress={() => changeStatus('archived')}
-                    disabled={lifecycle.busy}
+                    disabled={locked}
                   />
                 </>
               )}
               {archived && (
-                <Button
-                  label={t('restoreDraft')}
-                  onPress={() => changeStatus('active')}
-                  disabled={lifecycle.busy}
-                />
+                <Button label={t('restoreDraft')} onPress={() => changeStatus('active')} disabled={locked} />
               )}
               {(active || archived) && (
-                <Button
-                  label={t('discardDraft')}
-                  variant="subtle"
-                  onPress={discardDraft}
-                  disabled={lifecycle.busy}
-                />
+                <Button label={t('discardDraft')} variant="subtle" onPress={discardDraft} disabled={locked} />
               )}
               <Button
                 label={t('backToWork')}

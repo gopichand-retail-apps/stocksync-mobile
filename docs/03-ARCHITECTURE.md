@@ -1,22 +1,36 @@
-# StockFlow Stage A architecture
+# StockFlow architecture
 
-**Stage A · November 24, 2026. Local slice · November 26, 2026.** This guide is the canonical product, engineering and implementation handoff. It follows the [StockFlow V3 specification](../02_REACT_NATIVE_STOCKFLOW.md) and [Universal Application Agent Standard](../AGENTS.md).
+A shelf count starts with item identity. A counter checks a label in Scan, selects catalog items in Work, and records a quantity and optional note for each observed item. The SQLite transaction saves the draft revision and position with the observation. The same device can reopen the assignment, recover that position, and compare observed zero with untouched work. Archive and discard retain the record.
 
-1. [Approval decision](#1-approval-decision)
+A supervisor could affect shared stock only after StockSync issues a scoped assignment with a frozen baseline, identifies a different authorized reviewer, and returns the one authorized posting receipt. Until then the operator can review local evidence. A count row holds the quantity physically observed. A shared on-hand figure belongs to the movement ledger and has a site, units, revision and source timestamp.
+
+1. [Count lifecycle](#1-count-lifecycle)
 2. [Product requirements](#2-product-requirements)
 3. [Verified source boundaries](#3-verified-source-boundaries)
 4. [Architecture and decisions](#4-architecture-and-decisions)
 5. [Permission and privacy model](#5-permission-and-privacy-model)
 6. [Implementation backlog](#6-implementation-backlog)
 7. [Risk, operations and handoff](#7-risk-operations-and-handoff)
+8. [Connected profile and producer gates](#connected-profile-and-producer-gates)
 
-## 1. Approval decision
+## 1. Count lifecycle
 
-The owner authorized **local lookup and offline observations** as the first implementation scope. The native app accepts a manually entered synthetic catalog and local count assignment, resolves manual and camera scans, and stores quantities, notes and the active count item in SQLite. Its scope is one local device operator and one location. The local data is a catalog and observation record. A later connected count starts from an authorized server assignment and baseline.
+### Routes and entry points
 
-Approve the **StockSync path** separately if the first implementation must include expected receiving and shared stock. The recommended initial shared host is an isolated, explicitly authorized StockSync development instance with a fresh synthetic database. The first connected test has two authenticated sessions against this single host. Location-scoped staff identity, expected receiving lines, optimistic versions and replayable command receipts must exist before the mobile confirmation screen can post. Approval must name the repository or isolated source copy to change.
+[App composition](../src/App.tsx) loads the device workspace and presents [Setup](../src/features/setup.tsx) on an empty installation. The native stack registers [Scan, Camera, Catalog, Work and Count](../src/navigation.ts). Work uses three status buttons within one screen. Catalog form, privacy disclosure and Count review are views within a screen. Android hardware back and the native header return through the same stack. A discard dialog confirms leaving unsaved count input or abandoning a saved draft. The OS owns the camera permission dialog. The connected package uses a sign-in entry and the exact auth callback with no access to the offline installation.
 
-This is a complex inventory and state-consistency task. The recommended model is GPT‑6.2 Sol with high reasoning. Model settings were not changed. Release identity, signing, authenticated HTTPS, real business data and cross-app activation each remain owner decisions.
+| Actor and prerequisite | Route, action and storage operation | Visible result and recovery | Check |
+| --- | --- | --- | --- |
+| Device operator, empty install | Setup → Create locally. Validate workspace and location and insert the singleton SQLite row. Privacy policy expands in Setup and Scan | Cancel privacy disclosure and continue the form. Invalid fields retain input. Startup failure offers Retry | [Setup UI](../tests/setup.ui.tsx), [empty SQLite](../tests/repository.test.ts) |
+| Device operator, workspace exists | Scan → Catalog, or no match → Catalog, or empty Work → Catalog. Add item validates code, SKU, name and format. Product and alias insert as one write | Cancel closes form. Duplicates or cap keep existing catalog and give recovery guidance. Read failure retains confirmed item and refreshes separately | [Catalog screen](../src/features/catalog.tsx), [durable saves UI](../tests/durable-saves.ui.tsx), [capacity and history](../tests/repository.test.ts) |
+| Counter, local catalog | Scan input → Look up or keyboard submit. Exact string barcode and SKU precede supporting name search with Next/Previous | Unknown offers Catalog. Ambiguous returns choices. A failed page keeps previous results. An updated query or camera result invalidates late responses. Keyboard wedges that type text and send Enter share the manual path | [Scan screen](../src/features/scan.tsx), [lookup tests](../tests/durable-saves.ui.tsx) |
+| Counter, camera chosen | Scan → Camera. Request permission only here. Camera emits value and symbology back to Scan and uses the same local lookup owner | Deny or timeout → Enter code manually. Background, blur or first accepted frame ends scanning. Unknown codes leave the catalog untouched | [Camera screen](../src/features/camera.tsx), [Android witness](../tools/android-witness.py) |
+| Counter, catalog populated and active slot available | Work → Active drafts → New count → select items → Start count. Inserts assignment and unique positional lines in SQLite | Empty catalog links to Catalog. Cancel exits selection. No selected items or full active cap refuses a creation | [Work screen](../src/features/work.tsx), [transaction and cap tests](../tests/repository.test.ts) |
+| Counter, active draft | Work → Resume count → enter each quantity and note → Save observation. Next/Previous persists the cursor on its own revision | Blank remains uncounted. Save displays the acknowledged zero and note even if readback fails. Refresh count is read-only. Leaving dirty input prompts before discarding unsaved edits | [Count screen](../src/features/count.tsx), [read failure UI](../tests/durable-saves.ui.tsx), [reopen SQLite](../tests/repository.test.ts) |
+| Counter, saved draft | Work → Resume count or Review draft. Persisted assignment ID, cursor and lines load on focus and relaunch | An interrupted write leaves the prior committed state or the confirmed next revision. Review shows note, quantity and uncounted siblings. Disconnected operation uses the same path | [Repository](../src/data/repository.ts), [Android witness](../tools/android-witness.py) |
+| Counter, active or archived draft | Review draft → Archive, Restore, Discard or Back to work. Confirm discard with the native dialog. Work → Archived or Discarded drafts → View draft, with older/newest paging | Archive frees an active slot. Restore at capacity refuses. Discard keeps immutable history. Check saved status confirms the exact lifecycle transition after uncertain acknowledgment | [Status transition and migration tests](../tests/repository.test.ts), [review UI](../tests/durable-saves.ui.tsx) |
+| Pre-enrolled staff, separate connected package | Sign-in → configured system-browser provider → exact app callback → issuer PKCE exchange. SecureStore persists only the rotating refresh token | Cancellation returns to provider choices. Revoked or expired refresh prompts for sign-in. Offline failure offers retry or local sign-out. Stock workspace stays gated | [Native sign-in](../src/connected/identity-screen.tsx), [identity tests](../tests/connected.test.ts) |
+| Supervisor or administrator, producer grant required | Assignment, variance review, receiving, approvals, adjustment, receipt replay and authoritative export require StockSync | These are absent from the installed offline navigation. Offline review is a local draft view available to the device operator | [Role matrix](#5-permission-and-privacy-model), [producer acceptance](#connected-profile-and-producer-gates) |
 
 ## 2. Product requirements
 
@@ -36,13 +50,7 @@ See the [screen design](SCREEN-DESIGN-SPEC.md) and [requirement-level checks](RE
 
 ## 3. Verified source boundaries
 
-Inspection was read-only. The workspace and the new StockFlow directory have no parent Git repository. The StockSync and CommerceHub source roots are separate Git repositories with local edits. Git status was read with a temporary command-scoped safe-directory setting. Counts are from this inspection. Runtime behavior and remote ancestry were not reverified.
-
-| Evidence root | Observed branch and HEAD | Working state |
-| --- | --- | --- |
-| [StockSync backend](../../../StockSync/stocksync-backend) | `feature/stk-01-stable-receipt-key` at `96fbeb0df134702088eb42a081bbe7eb3891c40a` | `origin` configured. 12 changed entries |
-| [StockSync frontend](../../../StockSync/stocksync-frontend) | `feature/stk-01-stable-receipt-key` at `7e94a6b82a62c282e90d54a9aaff5434c9823f1e` | `origin` configured. 20 changed entries, including 3 untracked |
-| [CommerceHub backend](../../../CommerceHub/commercehub-backend) | `feature/be02-order-events` at `7d65634bd800d339c5bed3623ec801eab7534eb6` | `origin` configured. 24 changed entries, including 12 untracked |
+The reviewed StockSync backend is commit `b3312d4edb819c597be5a355ac0fc9aaf091e797` on `feature/stk-01-stable-receipt-key`. Its OpenAPI 1.0.0 advertises a synthetic loopback `/api/v1` profile. StockFlow depends on the documented transport boundary for any future shared access. [Published OpenAPI](../../../StockSync/stocksync-backend/docs/openapi.yaml)
 
 | Owner | Verified in source | Mobile consequence |
 | --- | --- | --- |
@@ -57,24 +65,23 @@ Inspection was read-only. The workspace and the new StockFlow directory have no 
 
 ```mermaid
 flowchart LR
-  App["React Native feature screens"] --> Domain["Typed catalog and count operations"]
-  Input["Manual, wedge and camera input"] --> Domain
-  Domain --> Device["Private SQLite snapshots and drafts"]
-  Domain --> Journal["Durable command journal after connection approval"]
-  Journal -. "Proposed, authenticated REST" .-> Sync["StockSync inventory module"]
-  Sync --> Database["StockSync balances, receipts and audit"]
-  Catalog["CommerceHub product and offer ownership"] -. "Future approved ID mapping" .-> Sync
+  Input["Manual entry or camera"] --> Offline["StockFlow offline screens"]
+  Offline --> Domain["Catalog and count rules"]
+  Domain --> Device["Private SQLite catalog and draft history"]
+  SignIn["Separate connected package"] --> Issuer["Approved Supabase Auth issuer"]
+  SignIn --> Secure["OS-protected refresh token"]
+  SignIn -. "Gated until scope verification" .-> Sync["StockSync HTTPS API"]
+  Sync -. "Proposed production driver" .-> Database["StockSync PostgreSQL movements, receipts and grants"]
 ```
 
 | Decision | Proposed choice and trade-off |
 | --- | --- |
 | Native runtime | Expo SDK 58, React Native 0.88 / React 19.3, strict TypeScript, Hermes and Expo prebuild with local development clients. Choose pinned compatible patches after approval with Expo’s version check and a frozen npm lock. Bare RN is reserved for a verified capability CNG cannot support. [Expo compatibility](https://docs.expo.dev/versions/v58.0.0/) · [Local development builds](https://docs.expo.dev/develop/development-builds/introduction/) |
-| App structure | `src/features` owns screens/hooks by workflow. `src/domain` owns barcode, unit and count rules. `src/data` owns SQLite, migrations, DTO validation and any later transport. `src/platform` owns permissions, focus, app lifecycle and secure storage. `src/navigation` owns typed native-stack routes and guards. `src/shared` owns design tokens and content. `tests` covers user and boundary behavior |
+| App structure | `src/features` owns screens/hooks by workflow. `src/domain` owns barcode, unit and count rules. `src/data` owns SQLite, migrations, and local queries. The camera feature owns permission and focus. `src/connected` owns browser sign-in, secure refresh, and consumer-side StockSync decoding. `src/navigation` owns typed native-stack routes and guards. `src/shared` owns design tokens and content. `tests` covers user and boundary behavior |
 | State | React Navigation native stack and local form/focus state. SQLite owns local durable data. Add one scoped TanStack Query instance only when a server API is introduced. Obsolete reads are cancelled and results checked against the current scope. Re-fetch on foreground/reconnect |
 | Storage and writer | Standalone SQLite stores observations. Connected StockSync owns all stock movements and balances. Preserve its NestJS module and existing web routes. Use one process and one PGlite writer for the authorized isolated host. Independent production DB connections require a separately approved PostgreSQL migration and tests. [PGlite connection model](https://pglite.dev/docs/) |
 | Content | Bundle `public/stockflow.model.json` for authored UI and accessible text. The local build check validates schema, duplicate keys and locale/interpolation parity. The client selects the supported device language or English and bundles both dictionaries for offline use |
 | Integration register | Shopfront product identity/offer → CommerceHub `/api/v1/products`, mapping pending. Barcode aliases, units, location/balance/ledger → StockSync `/api/v1`, new scopes and exact lookups pending. Expected receiving documents → local StockSync advice first, approved purchasing owner later. Published movement → proposed C-03, only after transactional producer and consumer deduplication are authorized |
-ntin
 Fabric renders native UI. TurboModules expose typed native capabilities. JSI is the interop layer and synchronous calls can still block interaction. Hermes runs JavaScript, Metro bundles it for development, and a distribution binary embeds that bundle. Use React Native Testing Library for semantics and a recorded native workflow for platform behavior. [React Native architecture](https://reactnative.dev/architecture/landing-page) · [React Native testing](https://reactnative.dev/docs/testing-overview)
 
 ### Implemented device flow
@@ -98,6 +105,51 @@ Catalog creation returns a product ID after SQLite commits. Observation and curs
 Manual exact SKU or barcode matches take precedence. Camera matches continue to use the captured symbology or an unspecified alias. The name fallback uses normalized text and a case-insensitive SKU and product ID cursor. It fetches 21 rows to determine whether another 20-row page is available while rendering one page at a time. A new input or capture replaces the lookup and discards obsolete responses.
 
 The local catalog holds up to 1,000 immutable product records. The Add Item form asks the operator to check SKU and barcode before saving. A full catalog explains that existing items can still be counted and that keeping the installation preserves count history. Count history resolves product names and SKUs from the original product records. If a synthetic entry is mistyped and the correct SKU and barcode are available, create a corrected entry under an unused identity and start a fresh draft. If either identity is occupied or the catalog is full, retain the installation and continue counting existing items. Use a separate clean synthetic test profile for further evaluation. Sustainable catalog correction, retirement and identity reuse require an owner decision and a migration that preserves historical labels. StockSync remains the sole writer for shared inventory.
+
+### Observation write
+
+```mermaid
+sequenceDiagram
+  actor Operator
+  participant Count as Count editor
+  participant Repo as StockFlow repository
+  participant DB as Private SQLite
+  Operator->>Count: Save quantity 0 and note for current item
+  Count->>Repo: Save assignment ID, expected revision and position
+  Repo->>DB: Update revision, cursor, quantity and note in one transaction
+  DB-->>Repo: Commit or uncertain acknowledgment
+  opt Uncertain acknowledgment
+    Repo->>DB: Read original ID, new revision, cursor and line
+    DB-->>Repo: Matches, differs or read unavailable
+  end
+  Repo-->>Count: Confirmed save or Check saved status
+  Count->>Repo: Refresh the count from storage
+  Note over Count,Repo: A failed refresh retains a confirmed save
+```
+
+### Recovery and read
+
+```mermaid
+sequenceDiagram
+  actor Operator
+  participant Work
+  participant Count
+  participant DB as Reopened SQLite
+  Operator->>Work: Open Work after relaunch
+  Work->>DB: Read active summaries by status and ID
+  DB-->>Work: Same assignment, one of two counted
+  Operator->>Count: Resume using the stored assignment ID
+  Count->>DB: Read assignment, cursor and joined product labels
+  DB-->>Count: Saved zero and note, uncounted row, cursor
+  Operator->>Count: Open Review draft
+  Count-->>Operator: 0 each and Empty shelf, then Uncounted
+```
+
+### Code walkthrough
+
+Follow the quantity field in [CountEditor](../src/features/count.tsx) into `parseQuantity` in the [domain](../src/domain/inventory.ts). Blank form text fails validation. A deliberate zero becomes integer `0`. The [repository](../src/data/repository.ts) compares the assignment revision, writes its cursor and line through [SerialDatabase](../src/data/database.ts), and returns the new revision. `count(quantity)` in the Work query includes zero and excludes SQL `NULL`. Review resolves labels through the immutable product foreign key. Archive increments the same revision and changes status without replacing the assignment or its lines.
+
+As a small extension exercise, add a **Remaining** count to the Count review using the existing line data without a migration. With `[0, null]`, assert that the summary shows one remaining both after relaunch and after archiving. Independently reopen SQLite and confirm the original values, note, assignment ID and cursor.
 
 ### Android packaging
 
@@ -160,3 +212,50 @@ Learning follows the build. First explain scan intent, barcode preservation and 
 For an authorized single-host service, the local inventory operator owns readiness, recovery and retention review. Proposed starting signals are repeated commit failures, a pending operation older than one shift and low disk headroom. Final thresholds and retention require synthetic workload measurements and owner agreement. Publish sanitized request identity, result, duration and age. Stop intake if the effective DB target, migration or durability check fails. Resolve ambiguous operations by the original key. Restore a protected backup into a separate target, verify scope, balances, movement reconciliation and expired sessions, then reopen writes.
 
 **Implementation handoff.** Keep the local preview independent. The next approval decision is the authorized StockSync source and isolation plan if shared receiving is prioritized. Repo synchronization applies when a named existing repository is authorized for changes. [Verification record](RELEASE-EVIDENCE.md)
+
+
+## Connected profile and producer gates
+
+**Startup and custody.** The offline package and its SQLite file are separate from the connected namespace. The connected profile requires `STOCKFLOW_CONNECTED=1`, an owner-selected `STOCKFLOW_CONNECTED_PACKAGE` ending in `.connected`, the exact hosted `STOCKFLOW_AUTH_ORIGIN`, a Supabase `STOCKFLOW_AUTH_PUBLISHABLE_KEY` and a comma-separated `STOCKFLOW_AUTH_PROVIDERS` containing only enabled IDs. The profile validates all fields, rejects offline build flags, sets the corresponding native scheme and requires a matching installed app ID. The Android signing plugin disables release variants for this development profile until a separate publishing configuration is approved. The only public keys are publishable client keys. Expo config is visible to the user. Provider secrets, service-role keys, database URLs and upload keys belong in protected owner-operated stores. [Expo config](../app.config.ts) · [Profile validation](../src/connected/profile.ts)
+
+**Deployment order.** The inventory owner first verifies the StockSync HTTPS workload and PostgreSQL migration in an isolated environment. The identity operator sets up a distinct issuer per environment, proves closed enrollment, and pre-enrolls approved identities. StockSync then verifies the exact issuer's signing keys, allowed algorithm, audience, expiry and token type before resolving `(issuer, sub)` to the existing TeamFlow staff reference and a current StockSync business/site/app grant. The approved scope must be checked on a pinned API database transaction for reads, mutations, exports and replay. Use a migration role for DDL and a constrained runtime role over verified TLS. Use transaction-local scope or authorization predicates on that single checked-out connection. The planned mobile readiness check pairs published health/version with one authorized scoped read and one uniform cross-site denial. Current local StockSync readiness runs in its own loopback service and uses synthetic session credentials. The handset sends no inventory requests to it. [Token claims](https://supabase.com/docs/guides/auth/jwt-fields) · [StockSync OpenAPI](../../../StockSync/stocksync-backend/docs/openapi.yaml)
+
+### Enrollment, provider callbacks and revocation
+
+| Provider | Identifier and owner-side registration |
+| --- | --- |
+| Google | `google`. Register the Google OAuth web client and approved consent audience for Supabase. Register the exact Supabase provider callback and place its secret in Auth. [Google setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) |
+| Microsoft Entra ID | `azure`. Register the app with the approved tenant and configure the tenant URL and web callback. Verify the `email` scope and tenant restriction. [Microsoft setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-azure) |
+| Apple | `apple`. Register the web Services ID and domain/return URL for Sign in with Apple. The operator owns the signing key and client-secret rotation. [Apple setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-apple) |
+| Facebook | `facebook`. Register the Meta app and exact valid OAuth redirect. Complete any required app review or audience restriction for the intended users. [Facebook setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-facebook) |
+
+Every provider redirects to the issuer’s `https://<project-ref>.supabase.co/auth/v1/callback`. Supabase then redirects to the exact app allowlist entry `<connected-package>://auth/callback`. Register each platform/env explicitly, with no wildcard redirects. The client uses the system browser, S256 PKCE, a one-attempt in-memory verifier, and code exchange. SecureStore keeps the refresh token device-local and the access token stays in process memory. Foreground or restart checks expiration and rotates the refresh token when needed. Logout clears the local session and attempts issuer revocation when a live access token is available. A sign-in failure never confers a business grant. [Native browser flow](https://docs.expo.dev/versions/v58.0.0/sdk/webbrowser/) · [Supabase Auth REST contract](https://raw.githubusercontent.com/supabase/auth/master/openapi.yaml)
+
+The identity operator disables new users and anonymous sign-in at the issuer, leaves public self-service enrollment unavailable, and pre-creates a user for an independently verified workforce member. Use a short-lived administrator invitation to a dedicated, allowlisted enrollment page. The member authenticates there to establish the existing issuer subject. The operator verifies the external provider identity through the approved staff enrollment process before permitting the member to link it from that authenticated session. The StockFlow handset has no self-service linking or enrollment screen. Audit the immutable external provider identity and confirmed mapping. Close manual linking after the approved process. Only after that review can a StockSync administrator grant the stable issuer/subject access to the existing staff ID and exact sites. Never derive a grant from email, domain, user-selected roles or profile fields. Supabase documents automatic linking for matching verified emails. Closing sign-up alone does not prove that an unexpected provider identity cannot link to a staff subject. Keep a provider disabled until the owner can enforce the approved provider binding and demonstrate that a matching-email, unlinked identity gets neither a session usable for the staff grant nor an identity attached to that user. For each enabled provider, observe successful callback to the original subject, browser cancellation, expired refresh, unknown first login with unchanged `auth.users` and `auth.identities`, and immediate denial after a site grant is revoked even with a previously valid token. The fixture suite verifies client handling of issuer outcomes. These final checks need an authorized issuer and physical phone. [Closed signup](https://supabase.com/docs/guides/auth/general-configuration) · [Identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking) · [Auth identities](https://supabase.com/docs/guides/auth/identities)
+
+### StockSync prerequisites
+
+| Owner and v1 surface | Required producer change | Evidence before enabling |
+| --- | --- | --- |
+| StockSync inventory `GET /api/v1/inventory` | Preserve the wire item fields `skuId`, `sku`, `barcode`, `unit`, `locationId`, `onHand`, `reserved`, `available`, `version` and `updatedAt`. Add approved bearer support, current business/site/app grants, and a verified business↔location and immutable SKU mapping. Require explicit site scope for mobile and uniform denial for inaccessible resources. Document whole units and timestamp semantics | Authorized store A reader obtains 7 each at revision 4 then 0 at revision 5 for `00042`. Store B has no observation for a permitted reader. The same user without a B grant receives no existence signal. Revocation clears the current view and stale v4 cannot replace v5 |
+| StockSync receiving `POST /api/v1/receipts` | Add a versioned expected receiving document and line contract without changing the legacy receipt DTO. Check business/site, ordered unit, remaining quantity, expected line and balance revisions and current receiver. Persist movement and response under scoped operation ID plus request hash in the same transaction. Return durable receipt ID, movement ID, remaining, resulting versions and commit time. Reauthorize receipt lookup and replay | Against advice for 5 each, receive 2, lose reply after commit, retry same ID, then use a second authorized reader after restart. It sees the same receipt, exactly one movement of +2 and three remaining. Same ID with changed payload, wrong site, wrong unit or concurrent over-receipt yields no extra movement |
+| StockSync counts `POST /api/v1/cycle-counts` | Preserve legacy reconcile for existing users. Provide a staged blind assignment and submit contract with opaque assignment ID, operator, unit, expected assignment/balance revisions and operation ID. Submit stores observations and returns durable submission identity. Explicit approval from a different supervisor rechecks grant, unit and baseline before emitting movement receipt or zero-variance audit | Two counters and a separate supervisor witness hidden expected balances, intervening revision conflict, no self-approval, no B approval or replay, and one authorized posting visible to a second reader |
+| Identity operator, TeamFlow and StockSync | Agree environment issuer/audience, stable workforce IDs and a versioned grant/revocation contract. Qualify manual linking, enrollment and existence-hiding outcomes before mobile activation | Operator mapped to M sees A, denied on B, then denied on A and receipt replay immediately after revocation. Unknown login produces neither an identity nor a domain grant |
+
+The consumer [decoder](../src/connected/inventory.ts) uses native string IDs and binds source, external SKU, business, site, unit and local ID to an already verified mapping. It detects invalid rows, missing mappings, absent observations, outages and stale versions. Denial clears the held projection and rejects late responses for that instance. The adapter runs against synthetic fixtures. A live transport depends on the producer gates above. Blind Count and Review draft have no balance input. When connected submission is approved, a draft or pending command must belong to the originating operator, business, site and assignment. Persist the exact expected version, units, immutable operation ID and request fingerprint before sending. After interruption retry only the same operation in the same authorized scope, or ask the producer for its receipt. A disconnected, denied or uncertain result never advances the displayed stock. [Contract proposals and replay diagram](04-DATA-AND-API-CONTRACTS.md#connected-contract-proposal)
+
+### Cutover, recovery and cost rehearsal
+
+The existing owning adapter embeds PGlite. It cannot establish pooled connection behavior or independent server clients. The [PostgreSQL rehearsal](../tools/verify-postgres-recovery.py) extracts the published migration by revision, applies it to a task-owned server on loopback, and compares the clean restored database with the source. It preserves native IDs, balance versions, movements and an existing replay receipt. A fixture role checks scope on two independent connections and expiry of transaction-local settings. No producer schema change is required to run it. The producer still needs its approved native PostgreSQL adapter, migration for grants and new command invariants, and real concurrent API tests.
+
+For cutover, inventory and protect the source snapshot, migrate a copy, and compare row counts, stable IDs, signed movement sums, receipt hashes, grants and site totals on an independent reader. Quiesce the old writer, take a final consistent copy and reconcile any catch-up before switching. Keep the old store read-only through the observation window. Before new writes, revert the app and endpoint to the intact source if reconciliation fails. After new writes, halt posting, preserve the authoritative ledger and recover forward using reconciled receipt replay or compensating movements with audit. Measure backup restore time, data loss, query behavior during cold starts and quota refusal before granting operator access. Keep synthetic fixture artifacts separate from production custody.
+
+The offline profile uses $0 of hosted capacity. For a synthetic connected pilot estimate 10 monthly operators across a single business with 30 inventory and receipt requests per shift, 2 shifts per day and 22 days per month. That is 13,200 requests a month, about 132 MB at 10 KB per result, or 600 requests on a busy day. A test cap of 100 requests/hour implies about 400 database statements/hour at four statements per call. Budget two checked-out runtime connections in a short rehearsal and use direct migration and backup connections only during their windows. A 0.25 CU database active 10 hours on each of 22 days would use 55 CU-hours/month before test and cold-start overhead. Estimate <100 MB combined database and indexes for the first synthetic dataset and <50 MB for one compressed manifest and off-host test backup. Measure actual busy-hour statements and latency, API CPU and response sizes, cold starts, DB disk and connection peaks. These estimates are pilot sizing inputs.
+
+| Candidate | Public allowance and qualification |
+| --- | --- |
+| Cloudflare Workers and static support pages | Free Workers list 100,000 requests/day and 10 ms CPU/request. A measured compatible adapter and usage/eligibility review are required before hosting the API. The current NestJS entry point, embedded disk DB and process-local sessions do not establish Workers compatibility. Check TLS, transaction pinning, uncached authorization and latency or use an approved compatible host. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) |
+| Supabase Auth | Public Free allowance lists 50,000 MAU, 5 GB egress and two active projects with inactivity pausing. Check aggregate issuer load, callback provider requirements, real rate limits and mail/delivery charges. The pilot assumes no automated transactional mail and needs owner verification of the enrollment channel. [Supabase pricing](https://supabase.com/pricing) |
+| Neon PostgreSQL | Public Free allowance lists 100 CU-hours, 1 GB per project, 5 GB egress and a six-hour restore window subject to change limits. Check region, current account headroom, commercial eligibility, backup custody and cost. Measure idle and peak compute with the actual adapter. [Neon plans](https://neon.com/docs/introduction/plans) |
+
+The owner must verify account-wide capacity and free commercial use for the chosen region and providers before any external change. On quota exhaustion the connected read shows unavailable and hides the prior balance. Unresolved commands would stay scoped to the originating operator, with replay disabled until the authorization and service are healthy. Local offline counts remain available in the standalone installation. No paid fallback is part of the plan. [Operations and cost](INFRASTRUCTURE-AND-COST.md)
