@@ -4,14 +4,22 @@ The **connected API and canonical records are proposed**. The [architecture](03-
 
 ## Local repository
 
-The first slice implements `createWorkspace`, `addProduct`, `lookup`, `createAssignment`, `getAssignment`, `saveObservation` and `saveCursor` in `src/data/repository.ts`. Manual entry uses a name, case-insensitive SKU, exact barcode and explicit or unspecified format. When exact SKU/barcode search misses, the repository searches normalized item names. SQLite stores assignment order and preserves blank observations as NULL. Draft edits check the previous revision and persist the resume position in the same transaction. There is one local workspace and location and one barcode per item. CSV, directory roles and local export remain proposed.
+The local repository implements workspace creation, item entry, lookup and count capture. Manual entry uses a name, case-insensitive SKU, exact barcode and explicit or unspecified format. When exact SKU/barcode search misses, the repository searches normalized item names and returns up to 20 results and an optional continuation keyed by case-insensitive SKU and product ID. SQLite stores assignment order and preserves blank observations as NULL. There is one local workspace and location and one barcode per item. CSV, directory roles and local export remain proposed.
+
+| Device draft operation | SQLite behavior |
+| --- | --- |
+| Initialize | Run v1 schema creation on a fresh store and apply the additive v2 migration. On an existing v1 store, add the status column with default `active`, the status/ID index and `user_version = 2` in one transaction. Keep existing assignment IDs, revisions, cursors and count lines. Reject unsupported schema versions |
+| Create or restore | Reject the transaction if it would leave more than 100 active drafts. Restoring preserves the cursor and observations |
+| Archive or discard | Update only the status and revision. Discard requires explicit confirmation in the UI and keeps a terminal, read-only history entry |
+| Save observation or cursor | Require current revision and active status. Update the resume position and any observation together. Return the committed revision and position plus normalized quantity and note for an observation. A quantity of 0 is counted, and NULL is untouched |
+| Read | List active drafts or page archived/discarded drafts by descending ID. Review shows the saved quantities and notes for any status |
 
 | Operation | Input and result |
 | --- | --- |
 | `createLocalWorkspace` | Workspace and location names → durable local workspace and location IDs. Refuse an accidental duplicate setup |
 | `previewCatalogImport` | Versioned UTF-8 CSV or manual fields. Returns normalized proposed rows, visible line errors and duplicates. Stream bytes before buffering. Proposed limits are 1 MiB, 1,000 rows and 128 UTF-8 bytes per barcode |
 | `commitCatalogImport` | Reviewed preview ID, source hash and catalog revision. One transaction stores product, SKU and aliases. Any error or stale revision leaves the prior catalog intact |
-| `lookup` | Scope plus a lookup mode (`sku`, `barcode` or `name`) and bounded input. Returns an explicit miss, match or choices with source and as-of metadata. No stock fact in local-only mode |
+| `lookup` | Manual text or barcode with camera symbology. Exact choices take precedence. The name fallback returns a page and an optional continuation for the same query. Results describe device catalog items |
 | `createLocalAssignment` | Scope and selected SKU/bin pairs → stable assignment and line IDs. Each line starts uncounted, with no authoritative balance baseline |
 | `saveObservation` | Assignment ID, line ID, local revision, integer each including zero, and optional note (180 characters). One transaction updates quantity, note, revision and resume cursor |
 | `restoreAssignment` | Explicit assignment and scope. Returns saved cursor, revision, and all lines including uncounted rows |
@@ -43,6 +51,8 @@ erDiagram
 Use opaque IDs and explicit `(businessId, source, externalId)` for external mappings. Scope composite keys and foreign keys through business and location. Expected lines carry quantity, posted quantity, unit and version. On-hand, reserved and balance version stay in StockSync. `availableEach = onHandEach - reservedEach` comes from the authoritative projection. Journal IDs are immutable. Count lines carry assignment revision, baseline version, observation window, each quantity and actor provenance. Zero variance records an approval audit without adding a fictitious zero-delta movement. Store UTC instants. For physical counts, intervals must be attributable to an accepted baseline window and evidence from intervening movements.
 
 ## Connected contract proposal
+
+The proposed command owner is StockSync. Its existing cycle-count command can reconcile inventory immediately. The proposed observation and submit commands preserve drafts without a stock effect, and a separate StockSync review command decides whether to post. A connected pilot requires owner approval of these versioned interfaces and a migration in StockSync before mobile dispatch can be enabled.
 
 Routes below are relative to `/api/v1`. Resource IDs are bounded opaque values. Reads require current membership and resource scope. List reads cap at 50 records per page initially and bind cursors to actor, scope and filter. Writes require an authenticated session/access grant and a stable UUIDv7 `Idempotency-Key`. Cookie clients also send `X-CSRF-Token` and use the owner-approved origin contract. Reject unknown fields. Units in this slice are `each`. Quantities are integers, proposed maximum 100,000 per operation, with higher totals bounded by storage and domain checks.
 
@@ -88,6 +98,8 @@ sequenceDiagram
 ```
 
 In one inventory transaction, reserve the scope/key through a unique record and compare a deterministic versioned payload fingerprint. Acquire document-line then balance locks in consistent order, or apply equivalent guarded updates on the actual engine. Recheck open state, versions, unit, remaining and `0 <= reserved <= onHand`. A committed replay returns the original receipt, even if current versions advanced, after authorization and fingerprint checks. Re-read current projections afterward. Roll back the line, balance, ledger, receipt, audit and key together on failure. Use a compensating ledger movement for receipt correction. Give reversal a unique source movement reference and reject partial or repeated reversal until a partial-correction policy is approved. Publish C-03 through a transactional outbox only if an integrated consumer is approved.
+
+Pilot acceptance uses an expected quantity of five and an interrupted response for a receipt of two. After reauthentication, the same key must return the original receipt and movement IDs with three outstanding. In the count pilot, first and second counter identities submit separate blind observations. A third, authorized supervisor compares them and the current baseline, records a reason, and commits at most one variance movement.
 
 Submit freezes one count revision without changing balances. Review checks permissions, immutable observations and current balance versions. Changed baseline means recount or documented reconciliation against movement evidence, with refreshed checks at approval time. Changes during review require another explicit decision. A single transaction posts the approved delta, marks the revision reviewed and records actor/time/reason. Reserve floors apply. Relative adjustments must also match the expected version.
 

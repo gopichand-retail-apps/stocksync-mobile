@@ -3,6 +3,7 @@ import type { StockFlowRepository, Workspace } from '../data/repository'
 import { InventoryError, validateName } from '../domain/inventory'
 import { copy } from '../shared/content'
 import { useOperation } from '../shared/operation'
+import { PrivacyDetails } from '../shared/privacy-details'
 import { Button, Field, type FieldHandle, Heading, Label, Notice, Page, Panel } from '../shared/ui'
 
 const { t } = copy
@@ -75,6 +76,7 @@ export function Setup({
       <Label tone="muted" size={14}>
         {t('synthetic')}
       </Label>
+      <PrivacyDetails />
     </Page>
   )
 }

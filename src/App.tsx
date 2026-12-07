@@ -1,5 +1,9 @@
 import { DarkTheme, DefaultTheme, NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
+import Constants from 'expo-constants'
+import { applicationId } from 'expo-application'
+import { IdentityScreen } from './connected/identity-screen'
+import { readConnectedProfile } from './connected/profile'
 import { Component, type ReactNode, useEffect, useState } from 'react'
 import { AccessibilityInfo, useColorScheme } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
@@ -130,12 +134,37 @@ function WorkspaceNavigation() {
   )
 }
 
+const connectedConfig: unknown = Constants.expoConfig?.extra?.connected
+
+function ConnectedApp() {
+  const [profile] = useState(() => {
+    try {
+      const config = readConnectedProfile(connectedConfig)
+      return applicationId === config.packageId ? config : undefined
+    } catch {
+      return undefined
+    }
+  })
+  return profile ? (
+    <IdentityScreen profile={profile} />
+  ) : (
+    <Page>
+      <Heading title="connectedTitle" description="connectedConfigurationError" />
+    </Page>
+  )
+}
+
 export function App() {
   const [attempt, setAttempt] = useState(0)
+  const connectedBuild = connectedConfig !== undefined || applicationId?.endsWith('.connected')
   return (
     <SafeAreaProvider>
       <AppBoundary>
-        <Bootstrap key={attempt} retry={() => setAttempt((count) => count + 1)} />
+        {connectedBuild ? (
+          <ConnectedApp />
+        ) : (
+          <Bootstrap key={attempt} retry={() => setAttempt((count) => count + 1)} />
+        )}
       </AppBoundary>
     </SafeAreaProvider>
   )

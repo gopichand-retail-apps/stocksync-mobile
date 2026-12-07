@@ -3,16 +3,16 @@ import {
   type CatalogInput,
   InventoryError,
   type LookupIntent,
+  LOOKUP_PAGE_SIZE,
   MAX_CATALOG_ITEMS,
   MAX_DRAFTS,
-  MAX_MATCHES,
   normalizeLookup,
   validateCatalogInput,
   validateName,
   validateObservation,
 } from '../domain/inventory.ts'
-import type { SerialDatabase } from './database.ts'
-import { initialSchema, SCHEMA_VERSION } from './schema.ts'
+import type { SerialDatabase, SqlConnection, WriteReceipt } from './database.ts'
+import { draftLifecycleMigration, initialSchema, SCHEMA_VERSION } from './schema.ts'
 
 export interface Workspace {
   name: string
@@ -24,11 +24,22 @@ export interface Product extends CatalogInput {
   format: BarcodeFormat
 }
 
+export type LookupCursor = Pick<Product, 'sku' | 'id'>
+
+export interface LookupPage {
+  items: Product[]
+  next?: LookupCursor
+}
+
 export interface CountSummary {
   id: number
   counted: number
   total: number
 }
+
+export type DraftStatus = 'active' | 'archived' | 'discarded'
+
+export const DRAFT_HISTORY_PAGE_SIZE = 50
 
 export interface CountLine {
   position: number
@@ -42,6 +53,7 @@ export interface Assignment {
   id: number
   revision: number
   cursor: number
+  status: DraftStatus
   lines: CountLine[]
 }
 
@@ -56,12 +68,23 @@ interface Observation extends CountEdit {
   note: string
 }
 
+type CountChange = Pick<CountEdit, 'revision' | 'position'>
+type SavedObservation = CountChange & Pick<Observation, 'quantity' | 'note'>
+
 const products = `
   SELECT p.id, p.sku, p.name, a.value AS barcode, a.format FROM product p
   JOIN barcode_alias a ON a.product_id = p.id
 `
 
 const nameKey = (value: string) => value.trim().normalize('NFC').toLowerCase()
+
+async function enforceActiveDraftLimit(db: SqlConnection) {
+  const full = await db.getFirstAsync(
+    "SELECT 1 FROM assignment WHERE status = 'active' LIMIT 1 OFFSET ?",
+    MAX_DRAFTS,
+  )
+  if (full) throw new InventoryError('draftLimit')
+}
 
 export class StockFlowRepository {
   private readonly database: SerialDatabase
@@ -72,9 +95,11 @@ export class StockFlowRepository {
 
   initialize(): Promise<void> {
     return this.database.write(async (db) => {
-      const state = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version')
-      if (state?.user_version === 0) await db.execAsync(initialSchema)
-      else if (state?.user_version !== SCHEMA_VERSION) throw new Error('Unsupported local database schema')
+      const version = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version
+      if (version === SCHEMA_VERSION) return
+      if (version !== 0 && version !== 1) throw new Error('Unsupported local database schema')
+      if (version === 0) await db.execAsync(initialSchema)
+      await db.execAsync(draftLifecycleMigration)
     })
   }
 
@@ -94,66 +119,100 @@ export class StockFlowRepository {
     return this.database.read((db) => db.getAllAsync<Product>(`${products} ORDER BY p.sku`))
   }
 
-  async addProduct(input: CatalogInput): Promise<void> {
-    const { name, sku, barcode, format } = validateCatalogInput(input)
-    await this.database.write(async (db) => {
-      const duplicateSku = await db.getFirstAsync('SELECT id FROM product WHERE sku = ?', sku)
-      if (duplicateSku) throw new InventoryError('duplicateSku')
-      const duplicateBarcode = await db.getFirstAsync(
-        'SELECT id FROM barcode_alias WHERE value = ? AND format = ?',
-        barcode,
-        format,
-      )
-      if (duplicateBarcode) throw new InventoryError('duplicateBarcode')
-      const full = await db.getFirstAsync('SELECT 1 FROM product LIMIT 1 OFFSET ?', MAX_CATALOG_ITEMS - 1)
-      if (full) throw new InventoryError('catalogLimit')
-      const { lastInsertRowId } = await db.runAsync(
-        'INSERT INTO product (sku, name, lookup_name) VALUES (?, ?, ?)',
-        sku,
-        name,
-        nameKey(name),
-      )
-      await db.runAsync(
-        'INSERT INTO barcode_alias (product_id, value, format) VALUES (?, ?, ?)',
-        lastInsertRowId,
-        barcode,
-        format,
-      )
-    })
+  async addProduct(input: CatalogInput): Promise<WriteReceipt<Product>> {
+    const item = validateCatalogInput(input)
+    const { name, sku, barcode, format } = item
+    return this.database.writeWithReceipt(
+      async (db) => {
+        const duplicateSku = await db.getFirstAsync('SELECT id FROM product WHERE sku = ?', sku)
+        if (duplicateSku) throw new InventoryError('duplicateSku')
+        const duplicateBarcode = await db.getFirstAsync(
+          'SELECT id FROM barcode_alias WHERE value = ? AND format = ?',
+          barcode,
+          format,
+        )
+        if (duplicateBarcode) throw new InventoryError('duplicateBarcode')
+        const full = await db.getFirstAsync('SELECT 1 FROM product LIMIT 1 OFFSET ?', MAX_CATALOG_ITEMS - 1)
+        if (full) throw new InventoryError('catalogLimit')
+        const { lastInsertRowId } = await db.runAsync(
+          'INSERT INTO product (sku, name, lookup_name) VALUES (?, ?, ?)',
+          sku,
+          name,
+          nameKey(name),
+        )
+        await db.runAsync(
+          'INSERT INTO barcode_alias (product_id, value, format) VALUES (?, ?, ?)',
+          lastInsertRowId,
+          barcode,
+          format,
+        )
+        return { ...item, id: lastInsertRowId }
+      },
+      async (db, item) =>
+        Boolean(
+          await db.getFirstAsync(
+            `${products} WHERE p.id = ? AND p.sku = ? COLLATE BINARY AND p.name = ? AND a.value = ? AND a.format = ?`,
+            item.id,
+            item.sku,
+            item.name,
+            item.barcode,
+            item.format,
+          ),
+        ),
+    )
   }
 
-  async lookup(intent: LookupIntent): Promise<Product[]> {
+  async lookup(intent: LookupIntent, after?: LookupCursor): Promise<LookupPage> {
     const value = normalizeLookup(intent)
     return this.database.read(async (db) => {
       if (intent.source === 'camera') {
-        return db.getAllAsync<Product>(
+        const items = await db.getAllAsync<Product>(
           `${products} WHERE a.value = ? AND a.format IN (?, 'unspecified') ORDER BY p.sku LIMIT ?`,
           value,
           intent.format,
-          MAX_MATCHES,
+          LOOKUP_PAGE_SIZE,
         )
+        return { items }
       }
-      const exact = await db.getAllAsync<Product>(
-        `${products} WHERE a.value = ? OR p.sku = ? ORDER BY p.sku LIMIT ?`,
-        value,
-        value.trim(),
-        MAX_MATCHES,
-      )
-      if (exact.length > 0) return exact
-      return db.getAllAsync<Product>(
-        `${products} WHERE instr(p.lookup_name, ?) > 0 ORDER BY p.sku LIMIT ?`,
+      if (!after) {
+        const items = await db.getAllAsync<Product>(
+          `${products} WHERE a.value = ? OR p.sku = ? ORDER BY p.sku LIMIT ?`,
+          value,
+          value.trim(),
+          LOOKUP_PAGE_SIZE,
+        )
+        if (items.length > 0) return { items }
+      }
+      const rows = await db.getAllAsync<Product>(
+        `${products} WHERE instr(p.lookup_name, ?) > 0
+        ${after ? 'AND (p.sku, p.id) > (?, ?)' : ''} ORDER BY p.sku, p.id LIMIT ?`,
         nameKey(value),
-        MAX_MATCHES,
+        ...(after ? [after.sku, after.id] : []),
+        LOOKUP_PAGE_SIZE + 1,
       )
+      const items = rows.slice(0, LOOKUP_PAGE_SIZE)
+      const last = items.at(-1)
+      return {
+        items,
+        next: rows.length > LOOKUP_PAGE_SIZE && last ? { sku: last.sku, id: last.id } : undefined,
+      }
     })
   }
 
-  listCounts(): Promise<CountSummary[]> {
+  listCounts(status: DraftStatus = 'active', before?: number): Promise<CountSummary[]> {
+    const cursor = before === undefined ? [] : [before]
     return this.database.read((db) =>
-      db.getAllAsync<CountSummary>(`
-      SELECT a.id, count(l.quantity) AS counted, count(*) AS total FROM assignment a
-      JOIN count_line l ON l.assignment_id = a.id GROUP BY a.id ORDER BY a.id DESC
-    `),
+      db.getAllAsync<CountSummary>(
+        `
+        SELECT a.id, count(l.quantity) AS counted, count(*) AS total FROM assignment a
+        JOIN count_line l ON l.assignment_id = a.id
+        WHERE a.status = ? ${cursor.length ? 'AND a.id < ?' : ''}
+        GROUP BY a.id ORDER BY a.id DESC LIMIT ?
+        `,
+        status,
+        ...cursor,
+        status === 'active' ? MAX_DRAFTS : DRAFT_HISTORY_PAGE_SIZE + 1,
+      ),
     )
   }
 
@@ -162,9 +221,8 @@ export class StockFlowRepository {
     if (ids.length === 0 || ids.length > MAX_CATALOG_ITEMS) throw new InventoryError('selectRequired')
     let assignmentId = 0
     await this.database.write(async (db) => {
-      const full = await db.getFirstAsync('SELECT 1 FROM assignment LIMIT 1 OFFSET ?', MAX_DRAFTS - 1)
-      if (full) throw new InventoryError('draftLimit')
       const result = await db.runAsync('INSERT INTO assignment DEFAULT VALUES')
+      await enforceActiveDraftLimit(db)
       assignmentId = result.lastInsertRowId
       for (const [position, productId] of ids.entries()) {
         await db.runAsync(
@@ -181,7 +239,7 @@ export class StockFlowRepository {
   async getAssignment(id: number): Promise<Assignment> {
     return this.database.read(async (db) => {
       const assignment = await db.getFirstAsync<Omit<Assignment, 'lines'>>(
-        'SELECT id, revision, cursor FROM assignment WHERE id = ?',
+        'SELECT id, revision, cursor, status FROM assignment WHERE id = ?',
         id,
       )
       if (!assignment) throw new InventoryError('stale')
@@ -196,41 +254,89 @@ export class StockFlowRepository {
     })
   }
 
-  async saveObservation(input: Observation): Promise<void> {
+  async saveObservation(input: Observation): Promise<WriteReceipt<SavedObservation>> {
     const note = validateObservation(input.quantity, input.note)
-    await this.updateCount(input, { quantity: input.quantity, note })
+    return this.updateCount(input, { quantity: input.quantity, note })
   }
 
-  async saveCursor(edit: CountEdit): Promise<void> {
-    await this.updateCount(edit)
+  saveCursor(edit: CountEdit): Promise<WriteReceipt<CountChange>> {
+    return this.updateCount(edit, {})
   }
 
-  private async updateCount(
+  changeDraftStatus(
+    { id, revision, status: previous }: Pick<Assignment, 'id' | 'revision' | 'status'>,
+    status: DraftStatus,
+  ): Promise<WriteReceipt<Pick<Assignment, 'status' | 'revision'>>> {
+    const value = { status, revision: revision + 1 }
+    return this.database.writeWithReceipt(
+      async (db) => {
+        if (previous === 'discarded' || previous === status) throw new InventoryError('stale')
+        const result = await db.runAsync(
+          'UPDATE assignment SET status = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND status = ?',
+          status,
+          id,
+          revision,
+          previous,
+        )
+        if (result.changes !== 1) throw new InventoryError('stale')
+        if (status === 'active') await enforceActiveDraftLimit(db)
+        return value
+      },
+      async (db) =>
+        Boolean(
+          await db.getFirstAsync(
+            'SELECT 1 FROM assignment WHERE id = ? AND revision = ? AND status = ?',
+            id,
+            value.revision,
+            status,
+          ),
+        ),
+    )
+  }
+
+  private updateCount<T extends Partial<Pick<Observation, 'quantity' | 'note'>>>(
     { id, revision, position }: CountEdit,
-    observation?: { quantity: number; note: string },
-  ): Promise<void> {
-    await this.database.write(async (db) => {
-      const result = await db.runAsync(
-        `
-        UPDATE assignment SET cursor = ?, revision = revision + 1 WHERE id = ? AND revision = ?
+    observation: T,
+  ): Promise<WriteReceipt<CountChange & T>> {
+    const { quantity, note } = observation
+    const receipt = { position, revision: revision + 1, ...observation }
+    return this.database.writeWithReceipt(
+      async (db) => {
+        const result = await db.runAsync(
+          `
+        UPDATE assignment SET cursor = ?, revision = revision + 1
+        WHERE id = ? AND revision = ? AND status = 'active'
         AND EXISTS (SELECT 1 FROM count_line WHERE assignment_id = ? AND position = ?)
       `,
-        position,
-        id,
-        revision,
-        id,
-        position,
-      )
-      if (result.changes !== 1) throw new InventoryError('stale')
-      if (observation) {
-        await db.runAsync(
-          'UPDATE count_line SET quantity = ?, note = ? WHERE assignment_id = ? AND position = ?',
-          observation.quantity,
-          observation.note,
+          position,
+          id,
+          revision,
           id,
           position,
         )
-      }
-    })
+        if (result.changes !== 1) throw new InventoryError('stale')
+        if (quantity !== undefined && note !== undefined) {
+          await db.runAsync(
+            'UPDATE count_line SET quantity = ?, note = ? WHERE assignment_id = ? AND position = ?',
+            quantity,
+            note,
+            id,
+            position,
+          )
+        }
+        return receipt
+      },
+      async (db) => {
+        const line = await db.getFirstAsync<Pick<CountLine, 'quantity' | 'note'>>(
+          `SELECT l.quantity, l.note FROM assignment a
+        JOIN count_line l ON l.assignment_id = a.id AND l.position = a.cursor
+        WHERE a.id = ? AND a.revision = ? AND a.cursor = ? AND a.status = 'active'`,
+          id,
+          receipt.revision,
+          position,
+        )
+        return line !== null && (quantity === undefined || (line.quantity === quantity && line.note === note))
+      },
+    )
   }
 }

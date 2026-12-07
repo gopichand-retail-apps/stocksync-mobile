@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 export const initialSchema = `
 CREATE TABLE workspace (
@@ -39,4 +39,11 @@ CREATE TABLE count_line (
   UNIQUE (assignment_id, product_id)
 );
 PRAGMA user_version = 1;
+`
+
+export const draftLifecycleMigration = `
+ALTER TABLE assignment ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
+  CHECK (status IN ('active', 'archived', 'discarded'));
+CREATE INDEX assignment_status_id ON assignment (status, id);
+PRAGMA user_version = 2;
 `
