@@ -406,3 +406,69 @@ The final package corrects the Arabic sign-in text after a Windows text-pipe enc
 | Production | Hold rollout until operational ownership, policy and support links, data-loss and restore objectives and distribution approvals are signed off. After posting is introduced, start with a scoped pilot and stop on discrepancy, revocation failure or unexplained movement. Use an authorized forward fix or reconciled replay under the original operation IDs |
 
 [Producer prerequisites, capacity and cutover plan](03-ARCHITECTURE.md#connected-profile-and-producer-gates)
+
+## December 5 connected lookup and offline recovery
+
+| Input | Revision or environment |
+| --- | --- |
+| StockFlow | Local working tree on `stockflow/count-recovery-and-connected-profile`, reviewed base `a27fb428b45a992f7c78060a3bea9735f64027b1`. `git fetch origin main` and `git merge --no-edit origin/main` found the branch current. `git merge-base --is-ancestor origin/main HEAD` accepted `70de7d9148de2fc134d28ca21d6d92d744e9b46f`. |
+| StockSync | Read-only review of published OpenAPI `1.0.0`, prefix `/api/v1`, at `b3312d4edb819c597be5a355ac0fc9aaf091e797`. The owning route uses cookie sessions and fuzzy `search`. The loopback grant and item-mapping routes model the proposed mobile bearer contract. [Read contract and configuration](03-ARCHITECTURE.md#read-only-lookup-contract) |
+| Instructions | Universal 2.6.2, 69,680 bytes, SHA-256 `ed3442d9bb56d176ccfb916477bd26950a78598ebdbbe1f8f6766be984136643`. Approved V3, 55,608 bytes, SHA-256 `5c30f26b8a8a03149a268f2c2eab62397a6dac386ae91f839d32a21df18426ac`. |
+| Local test environment | Windows PowerShell, workspace Node 24.15.0, npm 11.12.1, Expo 58.0.26, React Native 0.88.1 and Python 3.13 for the SQLite witness. Synthetic business `B`, Store A `store-a`, denied Store B `store-b`, immutable SKU `sku-42`, SKU and barcode `00042`, unit `each`. The common oracle uses a 60-second inclusive limit. Incremental spend was $0. |
+
+```powershell
+$env:Path = "$(Resolve-Path '../../.tools/node-v24.15.0-win-x64');$env:Path"
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-name-pattern='day-old' tests/connected.test.ts
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run test:ui
+npm.cmd run lint
+npm.cmd run format:check
+npm.cmd run check:content
+npm.cmd run coverage
+git diff --check
+```
+
+| Gate | Result |
+| --- | --- |
+| Smallest reproduced bug | The baseline returned observed availability 5 for a first read dated exactly 24 hours before the injected clock. The same test now returns `stale` and passes. |
+| Node | 28 passed. The oracle checks the 60-second boundary, 60 seconds plus one millisecond, future timestamps, claimed availability 99, safe integer arithmetic, explicit zero at revision 5, reordered reads, conflicting quantities, mapping, wrong-site denial and size limits. |
+| App entry and UI | 16 passed across three suites. The normal app root signs in, selects the granted site, and withholds 99 before rendering explicit zero. The screen tests observe expiration while visible, revalidation on foreground, a late successful read after revocation, and the second employee’s own stock after logout. The existing durable-save suite emitted a React `VirtualizedList` scheduling warning during the full run. |
+| Static and coverage | Typecheck, lint, formatting, locale/interpolation validation and diff check passed. Existing offline repository/domain coverage was 100% lines and functions, 99.30% branches. Separate connected Node coverage measured 95.72% lines, 82.16% branches and 91.30% functions over the imported adapters. Connected UI-only instrumentation measured 90.95% lines, 81.09% statements, 73.43% branches and 88.78% functions. Branch coverage remains below the repository target in these runs. |
+| Product docs | Rendered all three changed Markdown files locally, checked 91 relative links and images including heading fragments, and parsed three Mermaid diagrams. Inspected the installed screenshot at the README’s 280-pixel width. |
+| Offline Android and SQLite | On disposable API 35 x86-64 `StockFlow_Contract_API35`, `emulator-5650`, ADB server 5061, reran the reviewed bundled offline preview with airplane mode on and Wi-Fi off. Installed SHA-256 `7c5059dffc54d67e2125662b82d3bdec8e342c36aacd2599a834004ea1389a39`. Manual Enter after camera denial recognized `00042`. After force-stop and relaunch, the native app recovered Test Nut as **Uncounted** and Test Bolt as **0 each** with **Empty shelf**. A separate Python SQLite connection verified the archived assignment `(1, 4, 1)`, SQL integer `0`, SQL `NULL` on the second line and `PRAGMA integrity_check=ok`. The new source also passes the real-file reopen test under Node. |
+
+### Local HTTPS contract
+
+Run the synthetic service on a free local port with a disposable TLS certificate for `127.0.0.1`. The script records route and HTTP status. Its synthetic accounts and faults stay in memory.
+
+```powershell
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tools/stocksync-contract.ts <certificate.pem> <key.pem> 5864
+& "$env:ANDROID_HOME/platform-tools/adb.exe" -P 5061 -s emulator-5650 reverse tcp:5864 tcp:5864
+```
+
+An independent Python HTTPS reader verified PKCE challenge binding, the scoped grants and exact mapping, revision 4 with 7 on hand, 2 reserved and 5 available, denial for Store B, loss of both item and balance reads on grant withdrawal, and loss of access after logout.
+
+### Installed connected Android witness
+
+The bundled x86-64 debug APK is `.local/artifacts/StockFlow-Dec05-Connected-Contract-x86_64.apk` (70,426,918 bytes). The built and installed bytes both measured SHA-256 `7ba321a6d3ee4cb35351fabc56549b163ff1a9ede98e9eecbb9d4c03c45de4f3`. The disposable package is `com.localportfolio.stockflow.contract.connected`, code 1, min API 24, target API 36. Its scratch Android template reports version name `1.0`. APK v2 verification and `zipalign -c -P 16 4` passed. The Android debug signing certificate SHA-256 was `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`. The manifest includes Camera, Internet, network-state and local-network permissions plus the app-scoped receiver permission. This is the contract fixture for the emulator.
+
+The Windows Expo prebuild stopped progressing during native generation. The scratch build reused the generated Android template and the reviewed preview resources, set the disposable package and exact callback filter, embedded the bundle and installed a debug-only network security resource that trusts the fixture certificate for `127.0.0.1`. Cleartext stayed disabled. The certificate private key stayed with the local fixture. From the scratch Android directory, with JDK 17.0.19, Gradle 9.4.1, the connected profile flags and the 60-second limit:
+
+```powershell
+./gradlew.bat -I ../tools/windows-cmake.init.gradle --console=plain --offline --max-workers=2 '-PreactNativeArchitectures=x86_64' :app:assembleDebug
+& "$env:ANDROID_HOME/platform-tools/adb.exe" -P 5061 -s emulator-5650 install -r <apk>
+& "$env:ANDROID_HOME/platform-tools/adb.exe" -P 5061 -s emulator-5650 forward tcp:5865 localabstract:chrome_devtools_remote
+```
+
+On the API 35 emulator, **Sign in with Google** opened the system browser and generated a PKCE authorization URL. Chrome rejected the disposable certificate. The witness read the same authorization URL from the dedicated Chrome session, completed the HTTPS request using the fixture certificate as the trust anchor, and delivered its exact callback using `adb shell am start -a android.intent.action.VIEW -d <callback>`. The installed app exchanged the code with the fixture over verified HTTPS, then called grants, item mapping and inventory. This exercised the installed deep-link and token exchange path. The external provider/browser round trip remains a field check.
+
+For barcode `00042`, the installed app withheld a first observation aged 24 hours, availability `99`, a missing row and a `503` outage. After recovery, Store A showed revision 4 and 7 on hand, 2 reserved and 5 available with the original barcode and timestamp. Revision 5 showed explicit zero. **Check site access** cleared the quantities after the fixture revoked A. **Sign out on this device** returned to the provider screen, and the fixture recorded a successful logout. [Installed lookup capture](../README.md#check-stock-at-a-site)
+
+### Enablement owners
+
+| Environment | Gate |
+| --- | --- |
+| Hosted staging | StockSync must publish and qualify current grants and exact mapping for the mobile bearer scope. Run all three routes with an enrolled subject, check `00042` and the observation timestamp at A, verify uniform denial at B and after revoking A, then repeat from both consumers with the same registered age limit. The identity operator and TeamFlow own pre-enrollment and stable subject-to-staff binding. |
+| Play test track | The product owner controls permanent identity, signing and track access. Physical Android and iOS checks remain open. |
+| Production | Keep receiving and posting gated until StockSync qualifies durable receipts, idempotent replay, separate count approval and recovery on the production storage engine. |

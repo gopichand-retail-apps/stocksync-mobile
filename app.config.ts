@@ -4,7 +4,7 @@ import { readConnectedProfile } from './src/connected/profile.ts'
 import model from './public/stockflow.model.json'
 
 const preview = process.env.STOCKFLOW_OFFLINE_PREVIEW === '1'
-const bundledDebug = preview && process.env.STOCKFLOW_BUNDLED_DEBUG === '1'
+const requestedBundledDebug = process.env.STOCKFLOW_BUNDLED_DEBUG === '1'
 const copy = model.locales.en
 const developmentId = 'com.localportfolio.stockflow.dev'
 const rehearsalId = 'com.localportfolio.stockflow.rehearsal'
@@ -15,7 +15,7 @@ function readStoreProfile() {
   if (mode !== 'rehearsal' && mode !== 'release') {
     throw new Error('STOCKFLOW_OFFLINE_STORE must be rehearsal or release.')
   }
-  if (preview || process.env.STOCKFLOW_BUNDLED_DEBUG === '1') {
+  if (preview || requestedBundledDebug) {
     throw new Error('Unset the StockFlow preview flags before generating a store build.')
   }
 
@@ -46,9 +46,13 @@ function readStoreProfile() {
 
 const store = readStoreProfile()
 const connectedMode = process.env.STOCKFLOW_CONNECTED
+const localContract = process.env.STOCKFLOW_LOCAL_CONTRACT
+if (localContract && (localContract !== '1' || connectedMode !== '1')) {
+  throw new Error('StockFlow contract verification requires the separate connected debug profile.')
+}
 if (
   connectedMode &&
-  (connectedMode !== '1' || preview || store || process.env.STOCKFLOW_BUNDLED_DEBUG === '1')
+  (connectedMode !== '1' || preview || store || (requestedBundledDebug && localContract !== '1'))
 ) {
   throw new Error('The connected profile requires STOCKFLOW_CONNECTED=1 and no offline build flags.')
 }
@@ -58,6 +62,9 @@ const connected = connectedMode
       authOrigin: process.env.STOCKFLOW_AUTH_ORIGIN,
       publishableKey: process.env.STOCKFLOW_AUTH_PUBLISHABLE_KEY,
       providers: process.env.STOCKFLOW_AUTH_PROVIDERS?.split(',').map((provider: string) => provider.trim()),
+      inventoryOrigin: process.env.STOCKFLOW_INVENTORY_ORIGIN,
+      inventoryMaxAgeSeconds: Number(process.env.STOCKFLOW_INVENTORY_MAX_AGE_SECONDS),
+      localContract: localContract === '1',
     })
   : undefined
 
@@ -121,7 +128,8 @@ const config: ExpoConfig = {
     ],
     ...(store ? ([['expo-dev-client', { addGeneratedScheme: false }]] satisfies ExpoConfig['plugins']) : []),
     ['./tools/with-android-store.cjs', store ?? {}],
-    ...(bundledDebug ? ['./tools/with-bundled-android-debug.cjs'] : []),
+    ...(requestedBundledDebug && (preview || localContract === '1')
+      ? ['./tools/with-bundled-android-debug.cjs'] : []),
   ],
 }
 

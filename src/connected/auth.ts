@@ -2,6 +2,7 @@ import { type ConnectedProfile, callbackFor, type Provider } from './profile.ts'
 
 type AuthResult = 'session' | 'signedOut' | 'cancelled' | 'denied' | 'expired' | 'unavailable'
 type TokenGrant = { auth_code: string; code_verifier: string } | { refresh_token: string }
+export type ReadAuthorization = { kind: 'authorized'; token: string } | { kind: 'denied' | 'unavailable' }
 
 export interface IdentityPorts {
   pkce: () => Promise<{ verifier: string; challenge: string }>
@@ -11,12 +12,14 @@ export interface IdentityPorts {
     save: (token: string) => Promise<void>
     clear: () => Promise<void>
   }
-  request: typeof fetch
+  request: (url: string, options: RequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>
   now: () => number
 }
 
 export class StockFlowIdentity {
   private access?: { token: string; expiresAt: number }
+  private refreshing?: Promise<AuthResult>
+  private signingOut = false
   private readonly profile: ConnectedProfile
   private readonly ports: IdentityPorts
 
@@ -27,6 +30,7 @@ export class StockFlowIdentity {
 
   async signIn(provider: Provider): Promise<AuthResult> {
     if (!this.profile.providers.includes(provider)) return 'denied'
+    this.signingOut = false
     try {
       const { verifier, challenge } = await this.ports.pkce()
       const callback = callbackFor(this.profile)
@@ -48,7 +52,22 @@ export class StockFlowIdentity {
   }
 
   async resume(): Promise<AuthResult> {
+    if (this.signingOut) return 'signedOut'
     if (this.access && this.access.expiresAt > this.ports.now() + 30_000) return 'session'
+    this.refreshing ??= this.refresh().finally(() => {
+      this.refreshing = undefined
+    })
+    return this.refreshing
+  }
+
+  async authorizeRead(): Promise<ReadAuthorization> {
+    const result = await this.resume()
+    if (this.signingOut) return { kind: 'denied' }
+    if (result === 'session' && this.access) return { kind: 'authorized', token: this.access.token }
+    return { kind: result === 'unavailable' ? 'unavailable' : 'denied' }
+  }
+
+  private async refresh(): Promise<AuthResult> {
     this.access = undefined
     try {
       const refreshToken = await this.ports.storage.read()
@@ -59,15 +78,18 @@ export class StockFlowIdentity {
   }
 
   async signOut(): Promise<AuthResult> {
-    const token = this.access?.token
-    this.access = undefined
+    this.signingOut = true
+    const previousToken = this.access?.token
     try {
+      // Let a refresh finish saving its rotation before removing it from the device.
+      await this.refreshing
+      const token = this.access?.token ?? previousToken
+      this.access = undefined
       await this.ports.storage.clear()
+      if (token) void this.post('/logout?scope=local', undefined, token).catch(() => undefined)
     } catch {
       return 'unavailable'
     }
-    // Local sign-out works offline. A reachable issuer can also revoke this refresh session.
-    if (token) await this.post('/logout?scope=local', undefined, token).catch(() => undefined)
     return 'signedOut'
   }
 
@@ -95,7 +117,7 @@ export class StockFlowIdentity {
     return 'session'
   }
 
-  private async post(path: string, body?: TokenGrant, accessToken?: string): Promise<Response> {
+  private async post(path: string, body?: TokenGrant, accessToken?: string) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 10_000)
     try {

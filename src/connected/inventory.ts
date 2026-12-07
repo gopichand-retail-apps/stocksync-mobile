@@ -2,7 +2,7 @@
 export interface VerifiedInventoryMapping {
   businessId: string
   locationId: string
-  localProductId: number
+  localProductId?: number
   skuId: string
   barcode: string
   unit: string
@@ -18,25 +18,36 @@ export interface StockObservation {
   updatedAt: string
 }
 
-type ObservationState =
+export type ObservationState =
   | { kind: 'observed'; observation: StockObservation }
   | { kind: 'denied' | 'unmapped' | 'unknown' | 'unavailable' | 'invalid' | 'stale' }
+
+export interface InventoryClock {
+  now: () => number
+  maxAgeMs: number
+}
+
+export function isFresh(observation: StockObservation, clock: InventoryClock) {
+  const age = clock.now() - Date.parse(observation.updatedAt)
+  return age >= 0 && age <= clock.maxAgeMs
+}
 
 // Instantiate per verified operator and mapping. Drop the instance on logout, scope change or denial.
 export class StockSyncInventoryRead {
   private readonly mapping: Readonly<VerifiedInventoryMapping>
+  private readonly clock: InventoryClock
   private latest?: StockObservation
   private denied = false
 
-  constructor(mapping: VerifiedInventoryMapping) {
+  constructor(mapping: VerifiedInventoryMapping, clock: InventoryClock) {
     this.mapping = Object.freeze({ ...mapping })
+    this.clock = clock
   }
 
   apply(status: number, payload: unknown): ObservationState {
     if (this.denied || status === 401 || status === 403 || status === 404) return this.deny()
     if (status !== 200) return { kind: 'unavailable' }
-    if (!Array.isArray(payload)) return { kind: 'invalid' }
-    if (!payload.every(isRecord)) return { kind: 'invalid' }
+    if (!Array.isArray(payload) || !payload.every(isRecord)) return { kind: 'invalid' }
     if (payload.some((row) => typeof row.locationId !== 'string')) return { kind: 'invalid' }
     if (payload.some((row) => row.locationId !== this.mapping.locationId)) return this.deny()
 
@@ -49,6 +60,7 @@ export class StockSyncInventoryRead {
 
     const observation = decodeObservation(row, this.mapping)
     if (!observation) return { kind: 'invalid' }
+    if (!isFresh(observation, this.clock)) return { kind: 'stale' }
     const previous = this.latest
     if (
       previous &&
@@ -56,7 +68,7 @@ export class StockSyncInventoryRead {
         (observation.version > previous.version &&
           Date.parse(observation.updatedAt) < Date.parse(previous.updatedAt)))
     ) {
-      return { kind: 'stale' }
+      return isFresh(previous, this.clock) ? { kind: 'observed', observation: previous } : { kind: 'stale' }
     }
     if (previous && observation.version === previous.version && !sameBalance(observation, previous)) {
       return { kind: 'invalid' }
@@ -72,7 +84,7 @@ export class StockSyncInventoryRead {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
