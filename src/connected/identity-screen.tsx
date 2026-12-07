@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AppState } from 'react-native'
+import { fetch as nativeFetch } from 'expo/fetch'
 import * as Crypto from 'expo-crypto'
 import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
 import { StockFlowIdentity } from './auth'
+import { StockSyncInventoryClient } from './inventory-client'
+import { LookupScreen } from './lookup-screen'
+import type { InventoryClock } from './inventory'
 import type { ConnectedProfile, Provider } from './profile'
 import { copy } from '../shared/content'
 import { Button, Heading, Notice, Page } from '../shared/ui'
@@ -17,7 +20,7 @@ const providerLabels = {
 } as const satisfies Record<Provider, string>
 
 function nativeIdentity(profile: ConnectedProfile) {
-  const key = `stockflow.refresh.${profile.authOrigin.slice('https://'.length)}`
+  const key = `stockflow.refresh.${profile.authOrigin.slice('https://'.length).replace(':', '.')}`
   const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
   return new StockFlowIdentity(profile, {
     async pkce() {
@@ -37,14 +40,14 @@ function nativeIdentity(profile: ConnectedProfile) {
       save: (token) => SecureStore.setItemAsync(key, token, options),
       clear: () => SecureStore.deleteItemAsync(key, options),
     },
-    request: fetch,
-    now: Date.now,
+    request: nativeFetch,
+    now: () => Date.now(),
   })
 }
 
 type Result = Awaited<ReturnType<StockFlowIdentity['resume']>>
 const notices = {
-  session: 'connectedWaiting',
+  session: undefined,
   cancelled: 'signInCancelled',
   denied: 'signInDenied',
   expired: 'signInExpired',
@@ -52,8 +55,20 @@ const notices = {
   signedOut: undefined,
 } as const satisfies Record<Result, string | undefined>
 
-export function IdentityScreen({ profile }: { profile: ConnectedProfile }) {
+export function IdentityScreen({
+  profile,
+  now = systemClock,
+}: {
+  profile: ConnectedProfile
+  now?: () => number
+}) {
   const identity = useMemo(() => nativeIdentity(profile), [profile])
+  const client = useMemo(() => new StockSyncInventoryClient(profile.inventoryOrigin, nativeFetch), [profile])
+  const clock = useMemo<InventoryClock>(
+    () => ({ now, maxAgeMs: profile.inventoryMaxAgeSeconds * 1_000 }),
+    [now, profile],
+  )
+  const authorize = useCallback(() => identity.authorizeRead(), [identity])
   const pending = useRef(false)
   const [busy, setBusy] = useState(true)
   const [result, setResult] = useState<Result>('signedOut')
@@ -71,19 +86,24 @@ export function IdentityScreen({ profile }: { profile: ConnectedProfile }) {
 
   useEffect(() => {
     void run(() => identity.resume())
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void run(() => identity.resume())
-    })
-    return () => subscription.remove()
   }, [identity, run])
+
+  if (result === 'session' && !busy) {
+    return (
+      <LookupScreen
+        client={client}
+        authorize={authorize}
+        clock={clock}
+        onSignOut={() => void run(() => identity.signOut())}
+      />
+    )
+  }
 
   return (
     <Page>
       <Heading title="connectedTitle" description="connectedInfo" />
       <Notice message={busy ? 'loading' : notices[result]} />
-      {result === 'session' ? (
-        <Button label={t('signOut')} disabled={busy} onPress={() => void run(() => identity.signOut())} />
-      ) : (
+      {result !== 'session' && (
         <>
           {profile.providers.map((provider) => (
             <Button
@@ -108,3 +128,5 @@ export function IdentityScreen({ profile }: { profile: ConnectedProfile }) {
     </Page>
   )
 }
+
+const systemClock = () => Date.now()

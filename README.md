@@ -30,7 +30,16 @@ StockFlow helps a store or warehouse counter check a shelf label and save what i
 - The installed **offline package** opens a private SQLite file and checks its schema at startup. The device operator owns the catalog, counts and history. Camera processing, lookup, drafts and review run on the handset. There is no required service or server health URL. Open **Scan & look up** in airplane mode and reopen a saved draft to check that the installation is working.
 - The catalog holds 1,000 items and Work holds 100 active drafts. The device retains archived and discarded history. Clearing app storage or uninstalling removes the local records. The offline package excludes Android backup and transfer. Keep the installation to retain your work.
 - In a **development client**, the developer runs Metro on loopback port `5764`. The handset connects via ADB reverse. This serves JavaScript during development. It has no inventory data.
-- **StockFlow Connected** is a separate sign-in profile. An approved Supabase issuer would authenticate enrolled operators. StockSync would authorize each location and own authoritative inventory, receipts and posting, with Neon as its proposed server-side PostgreSQL host. The current connected build has no live StockSync endpoint. The sign-in screen does not open a stock workspace. Use the separately installed offline app for local counts. [Configuration and owner acceptance checks](docs/03-ARCHITECTURE.md#connected-profile-and-producer-gates)
+
+## Check stock at a site
+
+Open **StockFlow Connected** and sign in with your enrolled account. Choose an authorized site if you have more than one. Enter the exact SKU or barcode, including leading zeros, and tap **Look up**. Check the site, item, quantity in eaches, StockSync revision and observation time. Use **Sign out on this device** before handing it to another employee.
+
+<img src="docs/evidence/connected-stock-lookup.png" alt="StockFlow Connected on Android shows Store A, barcode 00042, 5 each available, 7 on hand, 2 reserved, StockSync revision 4 and the observation time" width="280">
+
+StockSync owns the site grants, item mapping and shared balances. A fresh observation shows on-hand, reserved and available quantities. An explicit **0 each available** comes from a verified stock row. A missing row, expired observation, outage or removed grant replaces the quantities with a status message. Blind counts belong in the separate offline app and remain available in airplane mode.
+
+The Android capture uses a local synthetic service. Live use requires StockSync to qualify the bearer-token routes, current grants and observation semantics. Receiving and shared stock posting require separate StockSync commands and durable receipts. [Connected setup and producer checks](docs/03-ARCHITECTURE.md#connected-profile-and-producer-gates)
 
 ## Run an Android development build
 
@@ -62,9 +71,5 @@ npm.cmd run format:check
 npm.cmd run check:content
 npm.cmd run coverage
 ```
-
-## Next retail improvement
-
-Let a second authorized person review a blind count before it affects inventory. The pilot succeeds when a counter’s draft survives an intervening stock movement, a supervisor resolves the resulting variance, and another authorized reader sees exactly one approved movement. Store staff without a grant for that location should see no record.
 
 [Architecture and code walkthrough](docs/03-ARCHITECTURE.md) · [Data contracts](docs/04-DATA-AND-API-CONTRACTS.md) · [Verification and release evidence](docs/RELEASE-EVIDENCE.md)
